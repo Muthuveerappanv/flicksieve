@@ -41,7 +41,12 @@ def scrape_91mobiles():
                 continue
             
             sib1_text = sibling1.get_text(strip=True)
-            if "|" not in sib1_text and "May" not in sib1_text and "June" not in sib1_text and "July" not in sib1_text:
+            has_month = bool(re.search(
+                r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+                sib1_text,
+                re.I,
+            ))
+            if "|" not in sib1_text and not has_month:
                 continue
                 
             sibling2 = sibling1.find_next_sibling("div")

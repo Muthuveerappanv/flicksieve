@@ -32,12 +32,41 @@ const migrateReviewers = (reviewersList) => {
  */
 function useDebouncedEffect(effect, deps, delay = 500) {
   const effectRef = useRef(effect);
-  effectRef.current = effect;
+  useEffect(() => {
+    effectRef.current = effect;
+  });
   useEffect(() => {
     const handle = setTimeout(() => effectRef.current(), delay);
     return () => clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, delay]);
+}
+
+function extractOmdbRtScore(imdbData) {
+  const list = imdbData?.ratings;
+  if (!Array.isArray(list)) return null;
+  const rtEntry = list.find((r) => r?.Source === 'Rotten Tomatoes' && typeof r?.Value === 'string');
+  if (!rtEntry) return null;
+  const parsed = parseInt(rtEntry.Value.replace('%', '').trim(), 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      try {
+        results[idx] = { status: 'fulfilled', value: await worker(items[idx], idx) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  }
+  const count = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: count }, () => runWorker()));
+  return results;
 }
 
 /**
@@ -83,7 +112,7 @@ async function loadAll(fallbacks, { setShows, setReviewers, setWatchlist, setWat
     let t = themeContent;
     try {
       t = JSON.parse(themeContent);
-    } catch (e) {
+    } catch {
       // theme.json may hold a bare string written by an older build
     }
     if (t) setTheme(t);
@@ -186,7 +215,7 @@ export default function App() {
   const [activeMediaType, setActiveMediaType] = useState(() => {
     try {
       return localStorage.getItem('flicksieve_active_media_type') || 'movie';
-    } catch (e) {
+    } catch {
       return 'movie';
     }
   });
@@ -194,7 +223,7 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem('flicksieve_active_media_type', activeMediaType);
-    } catch (e) {
+    } catch {
       // localStorage unavailable — media type simply won't persist
     }
   }, [activeMediaType]);
@@ -309,14 +338,34 @@ export default function App() {
       let currentTotalSeasons = show.totalSeasons || null;
       const isTv = show.type === 'tv';
 
-      const [imdbResult, lbResult, rtResult] = await Promise.allSettled([
-        fetchImdbDetails(currentImdbId, show.title, currentYear),
-        fetchLetterboxd(show.title, currentYear, currentImdbId, isTv),
-        fetchRottenTomatoes(show.title, currentYear, isTv)
-      ]);
+      let imdbResult;
+      let lbResult;
+      let rtResult;
 
+      if (currentImdbId) {
+        [imdbResult, lbResult, rtResult] = await Promise.allSettled([
+          fetchImdbDetails(currentImdbId, show.title, currentYear),
+          fetchLetterboxd(show.title, currentYear, currentImdbId, isTv),
+          fetchRottenTomatoes(show.title, currentYear, isTv)
+        ]);
+      } else {
+        // Resolve IMDb ID first so Letterboxd can use its fast /imdb/<id>/ redirect
+        const [settledImdb] = await Promise.allSettled([
+          fetchImdbDetails(null, show.title, currentYear)
+        ]);
+        imdbResult = settledImdb;
+        const resolvedId = imdbResult.status === 'fulfilled' ? imdbResult.value?.imdbId : null;
+        const resolvedYear = (imdbResult.status === 'fulfilled' && imdbResult.value?.year) || currentYear;
+        [lbResult, rtResult] = await Promise.allSettled([
+          fetchLetterboxd(show.title, resolvedYear, resolvedId, isTv),
+          fetchRottenTomatoes(show.title, resolvedYear, isTv)
+        ]);
+      }
+
+      let omdbRtFallback = null;
       if (imdbResult.status === 'fulfilled' && imdbResult.value) {
         const imdbData = imdbResult.value;
+        omdbRtFallback = extractOmdbRtScore(imdbData);
         if (imdbData.imdbId) currentImdbId = imdbData.imdbId;
         if (imdbData.rating !== null && imdbData.rating !== undefined) {
           updatedRatings.imdb = imdbData.rating;
@@ -338,6 +387,7 @@ export default function App() {
         }
       }
 
+      const warnings = [];
       if (lbResult.status === 'fulfilled' && lbResult.value && !lbResult.value.error) {
         const lbData = lbResult.value;
         if (lbData.rating) {
@@ -358,12 +408,17 @@ export default function App() {
         if (lbData.imdb_id && !currentImdbId) {
           currentImdbId = lbData.imdb_id;
         }
+      } else if (lbResult.status === 'rejected') {
+        console.error(`Letterboxd refresh failed for ${show.title}:`, lbResult.reason);
+        warnings.push('Letterboxd');
       }
 
       if (rtResult.status === 'fulfilled' && rtResult.value && !rtResult.value.error) {
         const rtData = rtResult.value;
         if (rtData.criticScore !== undefined && rtData.criticScore !== null) {
           updatedRatings.rottenTomatoes = parseInt(rtData.criticScore, 10);
+        } else if (omdbRtFallback !== null && updatedRatings.rottenTomatoes == null) {
+          updatedRatings.rottenTomatoes = omdbRtFallback;
         }
         if (rtData.audienceScore !== undefined && rtData.audienceScore !== null) {
           updatedRatings.rottenTomatoesAudience = parseInt(rtData.audienceScore, 10);
@@ -376,6 +431,14 @@ export default function App() {
           if (!currentTotalSeasons) {
             currentTotalSeasons = rtData.seasons.length;
           }
+        }
+      } else {
+        if (omdbRtFallback !== null && updatedRatings.rottenTomatoes == null) {
+          updatedRatings.rottenTomatoes = omdbRtFallback;
+        }
+        if (rtResult.status === 'rejected') {
+          console.error(`Rotten Tomatoes refresh failed for ${show.title}:`, rtResult.reason);
+          warnings.push('Rotten Tomatoes');
         }
       }
 
@@ -399,7 +462,11 @@ export default function App() {
       }));
 
       if (triggerNotification) {
-        triggerToast(`Refreshed ratings for "${show.title}"!`, 'success');
+        if (warnings.length > 0) {
+          triggerToast(`Updated "${show.title}", but ${warnings.join(' & ')} failed to respond.`, 'error');
+        } else {
+          triggerToast(`Refreshed ratings for "${show.title}"!`, 'success');
+        }
       }
       return true;
     } catch (e) {
@@ -422,10 +489,10 @@ export default function App() {
     setShows(prev => [...showsToImport, ...prev]);
     triggerToast(`Imported ${showsToImport.length} shows!`, 'success');
 
-    // Background resolver: fetch details for each imported show, then flush
-    // every resolved patch back into state in ONE setShows call.
+    // Background resolver: fetch details with bounded concurrency (3 shows at a time)
+    // to avoid triggering RT/Letterboxd rate limits, then flush in ONE setShows call.
     (async () => {
-      const settled = await Promise.allSettled(showsToImport.map(async (importedShow) => {
+      const settled = await runWithConcurrency(showsToImport, 3, async (importedShow) => {
         let currentImdbId = importedShow.imdbId || null;
         let currentImdbRating = importedShow.ratings?.imdb || null;
         let currentPosterUrl = importedShow.posterUrl || null;
@@ -434,10 +501,12 @@ export default function App() {
         let currentYear = importedShow.year || null;
         const isTv = importedShow.type === 'tv';
         let currentTotalSeasons = importedShow.totalSeasons || null;
+        let omdbRtFallback = null;
 
         try {
           const imdbData = await fetchImdbDetails(currentImdbId, importedShow.title, importedShow.year);
           if (imdbData) {
+            omdbRtFallback = extractOmdbRtScore(imdbData);
             if (imdbData.imdbId) currentImdbId = imdbData.imdbId;
             if (imdbData.rating) currentImdbRating = imdbData.rating;
             if (imdbData.overview) currentOverview = imdbData.overview;
@@ -450,37 +519,41 @@ export default function App() {
           console.error(`Error background-resolving IMDb for ${importedShow.title}:`, e);
         }
 
+        const [lbSettled, rtSettled] = await Promise.allSettled([
+          fetchLetterboxd(importedShow.title, currentYear, currentImdbId, isTv),
+          fetchRottenTomatoes(importedShow.title, currentYear, isTv),
+        ]);
+
         let lbRating = null;
         let lbSlug = null;
         let lbPoster = null;
-        try {
-          const lbData = await fetchLetterboxd(importedShow.title, currentYear, currentImdbId, isTv);
-          if (lbData && !lbData.error) {
-            lbRating = lbData.rating ? parseFloat(lbData.rating) : null;
-            lbSlug = lbData.slug || null;
-            lbPoster = lbData.poster || null;
-          }
-        } catch (err) {
-          console.error(`Error background-resolving Letterboxd for ${importedShow.title}:`, err);
+        if (lbSettled.status === 'fulfilled' && lbSettled.value && !lbSettled.value.error) {
+          const lbData = lbSettled.value;
+          lbRating = lbData.rating ? parseFloat(lbData.rating) : null;
+          lbSlug = lbData.slug || null;
+          lbPoster = lbData.poster || null;
+        } else if (lbSettled.status === 'rejected') {
+          console.error(`Error background-resolving Letterboxd for ${importedShow.title}:`, lbSettled.reason);
         }
 
-        let rtCritic = importedShow.ratings?.rottenTomatoes || null;
-        let rtAudience = importedShow.ratings?.rottenTomatoesAudience || null;
+        let rtCritic = importedShow.ratings?.rottenTomatoes ?? null;
+        let rtAudience = importedShow.ratings?.rottenTomatoesAudience ?? null;
         let rtUrl = importedShow.rottenTomatoesUrl || null;
         let rtSeasons = importedShow.seasons || null;
-        try {
-          const rtData = await fetchRottenTomatoes(importedShow.title, currentYear, isTv);
-          if (rtData && !rtData.error) {
-            if (rtData.criticScore !== undefined && rtData.criticScore !== null) rtCritic = parseInt(rtData.criticScore, 10);
-            if (rtData.audienceScore !== undefined && rtData.audienceScore !== null) rtAudience = parseInt(rtData.audienceScore, 10);
-            if (rtData.url) rtUrl = rtData.url;
-            if (rtData.seasons && rtData.seasons.length > 0) {
-              rtSeasons = rtData.seasons;
-              if (!currentTotalSeasons) currentTotalSeasons = rtData.seasons.length;
-            }
+        if (rtSettled.status === 'fulfilled' && rtSettled.value && !rtSettled.value.error) {
+          const rtData = rtSettled.value;
+          if (rtData.criticScore !== undefined && rtData.criticScore !== null) rtCritic = parseInt(rtData.criticScore, 10);
+          if (rtData.audienceScore !== undefined && rtData.audienceScore !== null) rtAudience = parseInt(rtData.audienceScore, 10);
+          if (rtData.url) rtUrl = rtData.url;
+          if (rtData.seasons && rtData.seasons.length > 0) {
+            rtSeasons = rtData.seasons;
+            if (!currentTotalSeasons) currentTotalSeasons = rtData.seasons.length;
           }
-        } catch (err) {
-          console.error(`Error background-resolving RT for ${importedShow.title}:`, err);
+        } else if (rtSettled.status === 'rejected') {
+          console.error(`Error background-resolving RT for ${importedShow.title}:`, rtSettled.reason);
+        }
+        if (rtCritic === null && omdbRtFallback !== null) {
+          rtCritic = omdbRtFallback;
         }
 
         return {
@@ -489,7 +562,7 @@ export default function App() {
           currentGenres, currentYear, currentTotalSeasons,
           lbRating, lbSlug, lbPoster, rtCritic, rtAudience, rtUrl, rtSeasons
         };
-      }));
+      });
 
       const patches = new Map();
       for (const r of settled) {

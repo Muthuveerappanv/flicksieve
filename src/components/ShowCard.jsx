@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Star, Film, Tv, Bookmark, MonitorPlay, ChevronDown, ExternalLink, Trash2, RotateCw } from 'lucide-react';
 import { formatSieveScore } from '../utils/score.js';
+import { openExternalUrl } from '../utils/api.js';
 
 function ShowCard({
   show, 
@@ -53,7 +54,7 @@ function ShowCard({
 
   const handleYoutubeReviewSearch = (reviewerName) => {
     const query = encodeURIComponent(`${reviewerName} ${title} ${type === 'tv' ? 'series ' : ''}review`);
-    window.open(`https://www.youtube.com/results?search_query=${query}`, '_blank');
+    openExternalUrl(`https://www.youtube.com/results?search_query=${query}`);
     setShowYoutubeMenu(false);
   };
 

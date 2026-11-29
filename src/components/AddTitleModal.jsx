@@ -26,12 +26,14 @@ export default function AddTitleModal({ isOpen, onClose, onAddShow, defaultType 
   const [letterboxdSlug, setLetterboxdSlug] = useState('');
   const [rottenTomatoesUrl, setRottenTomatoesUrl] = useState('');
 
-  // Update showType when defaultType changes or modal opens
-  React.useEffect(() => {
+  // Sync showType when modal opens without calling setState inside useEffect
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
     if (isOpen) {
       setShowType(defaultType || 'movie');
     }
-  }, [isOpen, defaultType]);
+  }
 
   // Smart Autofill State
   const [searchQuery, setSearchQuery] = useState('');
@@ -108,10 +110,18 @@ export default function AddTitleModal({ isOpen, onClose, onAddShow, defaultType 
 
       let overviewText = '';
       let genresText = '';
+      let omdbRtFallback = null;
 
       // 1. Process IMDb details
       if (imdbRes.status === 'fulfilled' && imdbRes.value) {
         const imdbData = imdbRes.value;
+        const rtEntry = Array.isArray(imdbData.ratings)
+          ? imdbData.ratings.find((r) => r?.Source === 'Rotten Tomatoes' && typeof r?.Value === 'string')
+          : null;
+        if (rtEntry) {
+          const parsed = parseInt(rtEntry.Value.replace('%', '').trim(), 10);
+          if (!Number.isNaN(parsed)) omdbRtFallback = parsed;
+        }
         if (imdbData.rating) {
           setRatingImdb(imdbData.rating.toString());
         }
@@ -161,13 +171,17 @@ export default function AddTitleModal({ isOpen, onClose, onAddShow, defaultType 
         if (lbData.genres && lbData.genres.length > 0 && !genresText) {
           setShowGenres(lbData.genres.join(', '));
         }
+      } else if (lbRes.status === 'rejected') {
+        console.warn('Letterboxd lookup failed:', lbRes.reason);
       }
 
-      // 3. Process Rotten Tomatoes details
+      // 3. Process Rotten Tomatoes details (with OMDb Tomatometer fallback)
       if (rtRes.status === 'fulfilled' && rtRes.value && !rtRes.value.error) {
         const rtData = rtRes.value;
         if (rtData.criticScore !== undefined && rtData.criticScore !== null) {
           setRatingRT(rtData.criticScore.toString());
+        } else if (omdbRtFallback !== null) {
+          setRatingRT(omdbRtFallback.toString());
         }
         if (rtData.audienceScore !== undefined && rtData.audienceScore !== null) {
           setRatingRTAudience(rtData.audienceScore.toString());
@@ -178,6 +192,13 @@ export default function AddTitleModal({ isOpen, onClose, onAddShow, defaultType 
         if (rtData.seasons && rtData.seasons.length > 0) {
           setSeasonsData(rtData.seasons);
           setTotalSeasons(prev => prev || rtData.seasons.length.toString());
+        }
+      } else {
+        if (omdbRtFallback !== null) {
+          setRatingRT(omdbRtFallback.toString());
+        }
+        if (rtRes.status === 'rejected') {
+          console.warn('Rotten Tomatoes lookup failed:', rtRes.reason);
         }
       }
     } catch (err) {

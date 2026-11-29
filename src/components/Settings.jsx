@@ -22,12 +22,13 @@ export default function Settings({
   const [revName, setRevName] = useState('');
   const [revLanguages, setRevLanguages] = useState([]);
 
-  // Data folder local state
+  // Data folder local state (sync prop updates at render time)
   const [folderInput, setFolderInput] = useState(dataFolder || '');
-
-  React.useEffect(() => {
+  const [prevDataFolder, setPrevDataFolder] = useState(dataFolder);
+  if (dataFolder !== prevDataFolder) {
+    setPrevDataFolder(dataFolder);
     setFolderInput(dataFolder || '');
-  }, [dataFolder]);
+  }
 
   // Import / JSON State
   const [importJson, setImportJson] = useState('');
@@ -128,7 +129,7 @@ export default function Settings({
       onImportData(parsed);
       setImportJson('');
       alert('Data imported successfully!');
-    } catch (err) {
+    } catch {
       alert('Invalid JSON structure. Please check and try again.');
     }
   };

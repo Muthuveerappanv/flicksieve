@@ -12,10 +12,12 @@ export default function DeciderWheel({
   const [selectedShow, setSelectedShow] = useState(null);
   const [shuffleSeed, setShuffleSeed] = useState(0);
 
-  // Reset selected show when matching shows change
-  useEffect(() => {
+  // Reset selected show when matching shows change (render-time adjustment)
+  const [prevMatchingShows, setPrevMatchingShows] = useState(matchingShows);
+  if (prevMatchingShows !== matchingShows) {
+    setPrevMatchingShows(matchingShows);
     setSelectedShow(null);
-  }, [matchingShows]);
+  }
   
   // Choose up to 8 shows to show on the wheel for readability
   const wheelShows = React.useMemo(() => {
@@ -185,17 +187,20 @@ export default function DeciderWheel({
   }, []);
 
   const animateSpin = useCallback(() => {
-    rotationAngle.current += angularVelocity.current;
-    angularVelocity.current *= 0.985;
+    const step = () => {
+      rotationAngle.current += angularVelocity.current;
+      angularVelocity.current *= 0.985;
 
-    drawWheel(rotationAngle.current);
+      drawWheel(rotationAngle.current);
 
-    if (angularVelocity.current > 0.002) {
-      animationRef.current = requestAnimationFrame(animateSpin);
-    } else {
-      setIsSpinning(false);
-      determineWinner();
-    }
+      if (angularVelocity.current > 0.002) {
+        animationRef.current = requestAnimationFrame(step);
+      } else {
+        setIsSpinning(false);
+        determineWinner();
+      }
+    };
+    animationRef.current = requestAnimationFrame(step);
   }, [drawWheel, determineWinner]);
 
   const startSpin = () => {

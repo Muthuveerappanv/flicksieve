@@ -34,7 +34,7 @@ def _score_int(score_obj):
         return None
 
 
-def _parse_streaming_date(text, default_year=2026):
+def _parse_streaming_date(text, default_year=None):
     """'Streaming Aug 18, 2026' or 'Latest Episode: Sep 05' -> datetime, or None if it doesn't parse."""
     if not text:
         return None
@@ -43,8 +43,14 @@ def _parse_streaming_date(text, default_year=2026):
         return datetime.strptime(cleaned, "%b %d, %Y")
     except ValueError:
         pass
+    now = datetime.now()
+    year = default_year if default_year is not None else now.year
     try:
-        return datetime.strptime(f"{cleaned}, {default_year}", "%b %d, %Y")
+        parsed = datetime.strptime(f"{cleaned}, {year}", "%b %d, %Y")
+        # Handle Dec/Jan rollover when RT omits the year on recent episodes
+        if default_year is None and (parsed - now).days > 30:
+            parsed = parsed.replace(year=year - 1)
+        return parsed
     except ValueError:
         pass
     return None

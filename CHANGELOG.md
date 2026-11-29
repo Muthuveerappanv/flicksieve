@@ -2,6 +2,14 @@
 
 All notable changes to FlickSieve are documented here.
 
+## [0.2.1] - 2026-11-28
+
+### Fixed
+- **Rotten Tomatoes audience & season scores**: Updated `fetch_rottentomatoes.py` to read RT's `scorePercent` field (with `score`, `overlay`, and DOM `rt-text` fallbacks) so Popcornmeter audience scores, Tomatometer scores, and TV season breakdowns populate reliably again, and added Unicode-normalized title + year-proximity matching.
+- **Letterboxd lookup & false-positive prevention**: Replaced slow multi-request `letterboxdpy` scraping in `fetch_letterboxd.py` and `discover_indian.py` with direct `curl_cffi` IMDb redirect resolution (`/imdb/<id>/`) and single-request JSON-LD parsing, eliminating false-positive short-film matches on TV shows and restoring missing `year` and `genres`.
+- **Packaged macOS app & Python `.venv` resilience**: Fixed `src-tauri/src/lib.rs` to check Tauri v2's `_up_/scripts/` resource directory, validate Python module imports before selecting an interpreter, and auto-bootstrap `~/.flicksieve/venv` from bundled `requirements.txt` in release builds; updated `scripts/setup_python.js` to repair `.venv` after system Python upgrades.
+- **Frontend & CLI sync**: Resolved missing `imdbId` prior to Letterboxd lookups, added OMDb Rotten Tomatoes critic fallback, capped batch import concurrency to 3 workers, surfaced warning toast notifications when scrapers fail, added Rotten Tomatoes syncing to `npm run sync-ratings`, routed `ShowCard` YouTube review links through `openExternalUrl`, fixed hardcoded year/month filters in `discover_at_home.py` and `scrape_91mobiles.py`, and resolved all ESLint warnings.
+
 ## [0.2.0] - 2026-09-06
 
 ### Added
@@ -59,4 +67,5 @@ All notable changes to FlickSieve are documented here.
 
 See the Git history.
 
+[0.2.1]: https://github.com/Muthuveerappanv/flicksieve/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Muthuveerappanv/flicksieve/releases/tag/v0.2.0
