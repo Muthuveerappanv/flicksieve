@@ -2,31 +2,107 @@ use std::path::PathBuf;
 use std::process::Command;
 use tauri::Manager;
 
+fn venv_python_path(venv_dir: &std::path::Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        venv_dir.join("Scripts").join("python.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        venv_dir.join("bin").join("python3")
+    }
+}
+
+fn python_has_deps(python_exe: &std::path::Path) -> bool {
+    Command::new(python_exe)
+        .args(["-c", "import requests, bs4, curl_cffi"])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+fn system_python_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            PathBuf::from("/opt/homebrew/bin/python3"),
+            PathBuf::from("/usr/local/bin/python3"),
+            PathBuf::from("/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
+            PathBuf::from("python3"),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![PathBuf::from("python3")]
+    }
+}
+
+fn ensure_managed_venv(app: &tauri::AppHandle, resource_dir: &std::path::Path) -> Option<PathBuf> {
+    let home = get_home_dir(Some(app));
+    let managed_venv = home.join(".flicksieve").join("venv");
+    let managed_python = venv_python_path(&managed_venv);
+
+    if managed_python.exists() && python_has_deps(&managed_python) {
+        return Some(managed_python);
+    }
+
+    let req_candidates = [
+        resource_dir.join("requirements.txt"),
+        resource_dir.join("_up_").join("requirements.txt"),
+    ];
+    let req_path = req_candidates.into_iter().find(|p| p.exists())?;
+
+    let sys_py = system_python_candidates()
+        .into_iter()
+        .find(|p| p.exists() || p.to_str() == Some("python3"))?;
+
+    let create_ok = Command::new(&sys_py)
+        .args(["-m", "venv", "--clear"])
+        .arg(&managed_venv)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if !create_ok || !managed_python.exists() {
+        return None;
+    }
+
+    let install_ok = Command::new(&managed_python)
+        .args(["-m", "pip", "install", "-r"])
+        .arg(&req_path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if install_ok && python_has_deps(&managed_python) {
+        Some(managed_python)
+    } else {
+        None
+    }
+}
+
 /// Resolves the paths for the Python executable and the scraper script.
 /// Supports both development workspace layout (seeking .venv in the workspace)
-/// and standalone packaged app (seeking script inside bundle Resources folder).
+/// and standalone packaged app (seeking script inside bundle Resources folder
+/// and using a healthy managed venv at ~/.flicksieve/venv).
 fn resolve_paths(app: &tauri::AppHandle, script_name: &str) -> Result<(PathBuf, PathBuf), String> {
-    // 1. Try to find .venv and script in current working directory (dev mode)
+    // 1. Try to find .venv and script in current working directory or ancestors (dev mode)
     if let Ok(cwd) = std::env::current_dir() {
-        let dev_venv = cwd.join(".venv").join("bin").join("python3");
-        let dev_script = cwd.join("scripts").join(script_name);
-        if dev_venv.exists() && dev_script.exists() {
-            return Ok((dev_venv, dev_script));
-        }
-
-        // 2. Try to find .venv walking up from current directory (in case app was started in a subdirectory)
         let mut dir = cwd;
-        while dir.parent().is_some() {
-            let venv = dir.join(".venv").join("bin").join("python3");
+        loop {
+            let venv = venv_python_path(&dir.join(".venv"));
             let script = dir.join("scripts").join(script_name);
-            if venv.exists() && script.exists() {
+            if venv.exists() && script.exists() && python_has_deps(&venv) {
                 return Ok((venv, script));
             }
-            dir = dir.parent().unwrap().to_path_buf();
+            match dir.parent() {
+                Some(parent) => dir = parent.to_path_buf(),
+                None => break,
+            }
         }
     }
 
-    // 2.5 Dev-only: fall back to the absolute dev workspace path so `tauri dev` /
+    // 2. Dev-only: fall back to the absolute dev workspace path so `tauri dev` /
     // `cargo test` started from any directory still find the workspace venv. This
     // tier is compiled out of release builds (`#[cfg(debug_assertions)]`) so a
     // packaged .app never silently prefers the dev workspace over its own bundle.
@@ -36,35 +112,36 @@ fn resolve_paths(app: &tauri::AppHandle, script_name: &str) -> Result<(PathBuf, 
             PathBuf::from("/Users/muthu/work/utilities/flicksieve/.venv/bin/python3");
         let dev_workspace_script =
             PathBuf::from("/Users/muthu/work/utilities/flicksieve/scripts").join(script_name);
-        if dev_workspace_venv.exists() && dev_workspace_script.exists() {
+        if dev_workspace_venv.exists()
+            && dev_workspace_script.exists()
+            && python_has_deps(&dev_workspace_venv)
+        {
             return Ok((dev_workspace_venv, dev_workspace_script));
         }
     }
 
-    // 3. Fallback: resource directory (bundled scripts for standalone packaged distribution)
+    // 3. Packaged distribution: resolve script from bundle Resources and Python from
+    // ~/.flicksieve/venv (bootstrapping it automatically if needed), or system python3.
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let bundled_script = resource_dir.join("scripts").join(script_name);
+    let bundled_script = [
+        resource_dir.join("scripts").join(script_name),
+        resource_dir.join("_up_").join("scripts").join(script_name),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .unwrap_or_else(|| resource_dir.join("scripts").join(script_name));
 
-    // In standalone mac distribution, default to system python3 command but search standard paths first
-    #[cfg(target_os = "macos")]
-    let python_exe = {
-        let mut path = PathBuf::from("python3");
-        for p in &[
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
-        ] {
-            let p_buf = PathBuf::from(p);
-            if p_buf.exists() {
-                path = p_buf;
-                break;
-            }
-        }
-        path
-    };
+    if let Some(managed) = ensure_managed_venv(app, &resource_dir) {
+        return Ok((managed, bundled_script));
+    }
 
-    #[cfg(not(target_os = "macos"))]
-    let python_exe = PathBuf::from("python3");
+    let candidates = system_python_candidates();
+    let python_exe = candidates
+        .iter()
+        .find(|p| (p.exists() || p.to_str() == Some("python3")) && python_has_deps(p))
+        .cloned()
+        .or_else(|| candidates.into_iter().find(|p| p.exists()))
+        .unwrap_or_else(|| PathBuf::from("python3"));
 
     Ok((python_exe, bundled_script))
 }

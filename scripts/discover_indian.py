@@ -880,12 +880,15 @@ def enrich_film(film):
             break
 
     try:
-        from letterboxdpy.movie import Movie
-        from letterboxdpy.search import Search, SearchFilter
-        for result in Search(film["film"], SearchFilter.FILMS).results.get("results", [])[:3]:
-            if normalize_title(result.get("title")) == film["filmKey"]:
-                film["letterboxdRating"] = getattr(Movie(result["slug"]), "rating", None)
-                break
+        from fetch_letterboxd import fetch_letterboxd
+        lb = fetch_letterboxd(
+            film["film"],
+            year=film.get("year"),
+            imdb_id=film.get("imdbId"),
+            is_tv=False,
+        )
+        if isinstance(lb, dict) and not lb.get("error") and lb.get("rating") is not None:
+            film["letterboxdRating"] = lb["rating"]
     except Exception:
         pass
 

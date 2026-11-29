@@ -12,6 +12,7 @@ const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const seedPath = path.join(__dirname, '..', 'src', 'data', 'shows.json');
 const pythonPath = venvPython();
 const letterboxdScriptPath = path.join(__dirname, 'fetch_letterboxd.py');
+const rtScriptPath = path.join(__dirname, 'fetch_rottentomatoes.py');
 
 function expandTilde(p) {
   if (p && p.startsWith('~')) return path.join(os.homedir(), p.slice(1));
@@ -57,8 +58,23 @@ async function runLetterboxdScraper(title, year = '', imdbId = '', isTv = false)
   }
 }
 
+async function runRottenTomatoesScraper(title, year = '', isTv = false) {
+  try {
+    const { stdout } = await execFilePromise(pythonPath, [
+      rtScriptPath,
+      title,
+      year ? String(year) : 'None',
+      isTv ? 'true' : 'false',
+    ]);
+    return JSON.parse(stdout.trim());
+  } catch (err) {
+    console.error(`  [Rotten Tomatoes error for "${title}"]:`, err.message);
+    return null;
+  }
+}
+
 async function syncRatings() {
-  console.log("Starting IMDb and Letterboxd ratings synchronization...");
+  console.log("Starting IMDb, Rotten Tomatoes, and Letterboxd ratings synchronization...");
   console.log(`Library: ${dbPath}`);
 
   if (!fs.existsSync(dbPath)) {
@@ -71,10 +87,10 @@ async function syncRatings() {
 
   for (let i = 0; i < data.length; i++) {
     const show = data[i];
+    if (!show.ratings) show.ratings = {};
     console.log(`\n[${i + 1}/${data.length}] Syncing: "${show.title}" (${show.year || 'unknown year'})...`);
 
     let imdbId = show.imdbId || null;
-    let letterboxdSlug = show.letterboxdSlug || null;
 
     // --- STEP 1: IMDb Search if missing ---
     try {
@@ -146,7 +162,6 @@ async function syncRatings() {
         }
         if (lbData.slug) {
           show.letterboxdSlug = lbData.slug;
-          letterboxdSlug = lbData.slug;
         }
         if (lbData.poster && !show.posterUrl) {
           show.posterUrl = lbData.poster;
@@ -156,6 +171,32 @@ async function syncRatings() {
       }
     } catch (err) {
       console.error(`  [Letterboxd error for "${show.title}"]:`, err.message);
+    }
+
+    // --- STEP 3: Rotten Tomatoes Sync ---
+    try {
+      console.log(`  Querying Rotten Tomatoes for "${show.title}"...`);
+      const rtData = await runRottenTomatoesScraper(show.title, show.year, show.type === 'tv');
+      if (rtData && !rtData.error) {
+        if (rtData.criticScore !== undefined && rtData.criticScore !== null) {
+          show.ratings.rottenTomatoes = parseInt(rtData.criticScore, 10);
+        }
+        if (rtData.audienceScore !== undefined && rtData.audienceScore !== null) {
+          show.ratings.rottenTomatoesAudience = parseInt(rtData.audienceScore, 10);
+        }
+        if (rtData.url) {
+          show.rottenTomatoesUrl = rtData.url;
+        }
+        if (rtData.seasons && rtData.seasons.length > 0) {
+          show.seasons = rtData.seasons;
+          if (!show.totalSeasons) show.totalSeasons = rtData.seasons.length;
+        }
+        console.log(`  Updated RT: Critics=${show.ratings.rottenTomatoes ?? '—'}%, Audience=${show.ratings.rottenTomatoesAudience ?? '—'}%`);
+      } else if (rtData && rtData.error) {
+        console.warn(`  Rotten Tomatoes warning: ${rtData.error}`);
+      }
+    } catch (err) {
+      console.error(`  [Rotten Tomatoes error for "${show.title}"]:`, err.message);
     }
 
     // Write database incrementally after each successful sync to prevent data loss

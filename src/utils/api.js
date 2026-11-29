@@ -182,11 +182,11 @@ export async function fetchLiveImdbRating(imdbId) {
     let rating = null;
     const titleLineMatch = text.match(/Title:\s*(.*?)\n/);
     if (titleLineMatch) {
-      const starMatch = titleLineMatch[1].match(/⭐\s*([0-9\.]+)/);
+      const starMatch = titleLineMatch[1].match(/⭐\s*([0-9.]+)/);
       if (starMatch) rating = parseFloat(starMatch[1]);
     }
     if (!rating) {
-      const generalStarMatch = text.match(/⭐\s*([0-9\.]+)/);
+      const generalStarMatch = text.match(/⭐\s*([0-9.]+)/);
       if (generalStarMatch) rating = parseFloat(generalStarMatch[1]);
     }
 
@@ -236,7 +236,7 @@ export async function fetchImdbDetails(imdbId, title = '', year = '', apiKey = '
     const [liveResult, omdbResult] = await Promise.allSettled([
       resolvedImdbId ? fetchLiveImdbRating(resolvedImdbId) : Promise.resolve(null),
       (async () => {
-        let url = '';
+        let url;
         if (resolvedImdbId && resolvedImdbId.startsWith('tt')) {
           url = `https://www.omdbapi.com/?i=${encodeURIComponent(resolvedImdbId)}&apikey=${key}`;
         } else if (title) {
@@ -412,10 +412,10 @@ export async function loadDataFile(filename) {
     try {
       return await invoke('load_data_file', { filename });
     } catch (err) {
-      if (err.includes('NOT_FOUND')) {
+      if (typeof err === 'string' && err.includes('NOT_FOUND')) {
         return null;
       }
-      throw new Error(err);
+      throw new Error(String(err), { cause: err });
     }
   } else {
     const res = await fetch(`/api/data?file=${encodeURIComponent(filename)}`);
