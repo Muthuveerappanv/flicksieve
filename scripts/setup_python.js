@@ -10,7 +10,7 @@ const venvPython = process.platform === 'win32'
   ? path.join(venvDir, 'Scripts', 'python.exe')
   : path.join(venvDir, 'bin', 'python3');
 
-const REQUIRED_IMPORTS = 'import requests, bs4, curl_cffi, letterboxdpy';
+const REQUIRED_IMPORTS = 'import requests, bs4, curl_cffi';
 
 function pythonReady(pyPath) {
   if (!fs.existsSync(pyPath)) return false;

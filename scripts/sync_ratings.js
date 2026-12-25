@@ -1,10 +1,11 @@
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import url from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { venvPython } from './dev-api-plugin.js';
+import { resolveLibraryPath, writeFileAtomic } from './_fs.js';
+import { pickBestImdbMatch } from '../src/utils/imdbMatch.js';
 
 const execFilePromise = promisify(execFile);
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
@@ -14,43 +15,24 @@ const pythonPath = venvPython();
 const letterboxdScriptPath = path.join(__dirname, 'fetch_letterboxd.py');
 const rtScriptPath = path.join(__dirname, 'fetch_rottentomatoes.py');
 
-function expandTilde(p) {
-  if (p && p.startsWith('~')) return path.join(os.homedir(), p.slice(1));
-  return p;
-}
-
-// Resolve the live library the same way scripts/discover_at_home.js does:
-// ~/.flicksieve/config.json -> dataFolder -> shows.json, falling back to the seed fixture.
-function resolveLibraryPath() {
-  const configPath = path.join(os.homedir(), '.flicksieve', 'config.json');
-  let dataFolder = path.join(os.homedir(), '.flicksieve');
-  if (fs.existsSync(configPath)) {
-    try {
-      const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      if (config && config.dataFolder) dataFolder = expandTilde(config.dataFolder);
-    } catch (err) {
-      console.error('Could not read ~/.flicksieve/config.json:', err.message);
-    }
-  }
-  const livePath = path.join(dataFolder, 'shows.json');
-  if (fs.existsSync(livePath)) return livePath;
-  return seedPath;
-}
-
-const dbPath = resolveLibraryPath();
+const dbPath = resolveLibraryPath(seedPath);
 
 // Delay helper
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function runLetterboxdScraper(title, year = '', imdbId = '', isTv = false) {
   try {
-    const { stdout } = await execFilePromise(pythonPath, [
-      letterboxdScriptPath,
-      title,
-      year || 'None',
-      imdbId || 'None',
-      isTv ? 'true' : 'false',
-    ]);
+    const { stdout } = await execFilePromise(
+      pythonPath,
+      [
+        letterboxdScriptPath,
+        title,
+        year || 'None',
+        imdbId || 'None',
+        isTv ? 'true' : 'false',
+      ],
+      { timeout: 30_000, maxBuffer: 5 * 1024 * 1024 }
+    );
     return JSON.parse(stdout.trim());
   } catch (err) {
     console.error(`  [Letterboxd error for "${title}"]:`, err.message);
@@ -60,12 +42,16 @@ async function runLetterboxdScraper(title, year = '', imdbId = '', isTv = false)
 
 async function runRottenTomatoesScraper(title, year = '', isTv = false) {
   try {
-    const { stdout } = await execFilePromise(pythonPath, [
-      rtScriptPath,
-      title,
-      year ? String(year) : 'None',
-      isTv ? 'true' : 'false',
-    ]);
+    const { stdout } = await execFilePromise(
+      pythonPath,
+      [
+        rtScriptPath,
+        title,
+        year ? String(year) : 'None',
+        isTv ? 'true' : 'false',
+      ],
+      { timeout: 30_000, maxBuffer: 5 * 1024 * 1024 }
+    );
     return JSON.parse(stdout.trim());
   } catch (err) {
     console.error(`  [Rotten Tomatoes error for "${title}"]:`, err.message);
@@ -106,14 +92,16 @@ async function syncRatings() {
             .map(item => ({
               id: item.id,
               primaryTitle: item.l || '',
-              startYear: item.y || null,
+              startYear: item.y || (item.yr ? parseInt(item.yr.split('-')[0], 10) : null),
+              type: item.qid === 'tvSeries' || item.qid === 'tvMiniSeries' ? 'tvSeries' : 'movie',
               posterUrl: item.i ? item.i.imageUrl : null
             }));
 
-          const bestMatch = matches.find(m => 
-            m.primaryTitle.toLowerCase() === show.title.toLowerCase() &&
-            (!show.year || Math.abs(m.startYear - show.year) <= 1)
-          ) || matches[0];
+          const bestMatch = pickBestImdbMatch(matches, {
+            title: show.title,
+            year: show.year || null,
+            type: show.type === 'tv' ? 'tv' : 'movie',
+          });
 
           if (bestMatch) {
             imdbId = bestMatch.id;
@@ -199,8 +187,8 @@ async function syncRatings() {
       console.error(`  [Rotten Tomatoes error for "${show.title}"]:`, err.message);
     }
 
-    // Write database incrementally after each successful sync to prevent data loss
-    fs.writeFileSync(dbPath, JSON.stringify(data, null, 2), 'utf-8');
+    // Write database incrementally and atomically after each sync to prevent data loss
+    writeFileAtomic(dbPath, JSON.stringify(data, null, 2));
 
     // Wait a short moment to avoid flooding the API
     await delay(1000);

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import discover_indian as di
 
@@ -440,3 +441,103 @@ class TestAggregateCritics(unittest.TestCase):
             self._review("B", "Strong", 4.5),
         ])
         self.assertEqual(rows[0]["film"], "Strong")
+
+    def test_discover_preserves_unlabelled_reviews_for_matching_language(self):
+        reviews = [
+            self._review("OutletA", "Shared Film", 4.0, lang="Tamil"),
+            self._review("OutletB", "Shared Film", 3.0, lang=None),
+            self._review("OutletC", "Other Film", 5.0, lang="Hindi"),
+        ]
+        with patch.object(di, "scrape_all_critic_sites", return_value=(reviews, [])) as mock_scrape:
+            result = di.discover(
+                window_days=90,
+                languages=["Tamil"],
+                min_critics=1,
+                enrich=False,
+            )
+        # Must not pre-filter by language inside scrape_all_critic_sites
+        self.assertIsNone(mock_scrape.call_args.kwargs.get("languages"))
+        self.assertEqual(result["count"], 1)
+        film = result["films"][0]
+        self.assertEqual(film["film"], "Shared Film")
+        self.assertEqual(film["criticCount"], 2)
+        self.assertEqual(film["avgStars"], 3.5)
+
+    def test_failed_outlets_distinguishes_empty_from_exception(self):
+        def fake_scrape(name, cfg, window_days, workers=4, _raise_on_fetch_error=False):
+            if name == "NDTV":
+                return []  # healthy site, zero matching reviews
+            if name == "MovieCrow":
+                raise RuntimeError("HTTP 503")
+            return [self._review(name, "Hit Film", 4.0)]
+
+        with patch.object(di, "scrape_critic_site", side_effect=fake_scrape):
+            reviews, failed = di.scrape_all_critic_sites(
+                window_days=90, outlets=["NDTV", "MovieCrow", "OnManorama"]
+            )
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(failed, ["MovieCrow"])
+
+    def test_enrich_film_prefers_movie_and_skips_tv_series(self):
+        fake_data = {
+            "mainSearch": {
+                "edges": [
+                    {
+                        "node": {
+                            "entity": {
+                                "id": "tt0000001",
+                                "titleText": {"text": "Dual Title"},
+                                "titleType": {"id": "tvSeries"},
+                                "releaseYear": {"year": 2025},
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "entity": {
+                                "id": "tt0000002",
+                                "titleText": {"text": "Dual Title"},
+                                "titleType": {"id": "short"},
+                                "releaseYear": {"year": 2024},
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "entity": {
+                                "id": "tt0000003",
+                                "titleText": {"text": "Dual Title"},
+                                "titleType": {"id": "movie"},
+                                "releaseYear": {"year": 2026},
+                            }
+                        }
+                    },
+                ]
+            }
+        }
+        with patch.object(di, "_imdb_post", return_value=fake_data), \
+             patch("fetch_letterboxd.fetch_letterboxd", return_value={"error": "not found"}):
+            film = di.enrich_film({"film": "Dual Title", "filmKey": "dualtitle"})
+        self.assertEqual(film["imdbId"], "tt0000003")
+        self.assertEqual(film["year"], 2026)
+
+        tv_only = {
+            "mainSearch": {
+                "edges": [
+                    {
+                        "node": {
+                            "entity": {
+                                "id": "tt9999999",
+                                "titleText": {"text": "Only Show"},
+                                "titleType": {"id": "tvMiniSeries"},
+                                "releaseYear": {"year": 2026},
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+        with patch.object(di, "_imdb_post", return_value=tv_only), \
+             patch("fetch_letterboxd.fetch_letterboxd", return_value={"error": "not found"}):
+            show_film = di.enrich_film({"film": "Only Show", "filmKey": "onlyshow"})
+        self.assertIsNone(show_film["imdbId"])

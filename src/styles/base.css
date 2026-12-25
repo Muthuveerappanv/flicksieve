@@ -1,0 +1,257 @@
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    color-scheme: dark;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  button {
+    background: none;
+    border: none;
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: inherit;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  img,
+  canvas {
+    display: block;
+    max-width: 100%;
+  }
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+    text-underline-offset: 0.2em;
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-color) transparent;
+  }
+
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    caret-color: var(--accent-primary);
+  }
+
+  ::selection {
+    background-color: rgba(var(--accent-primary-rgb), 0.28);
+    color: var(--text-primary);
+  }
+
+  /* Typography Hierarchy: Newsreader for page h1 & editorial moments, Inter for Operate chrome */
+  h1 {
+    font-family: var(--font-editorial);
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.18;
+    text-wrap: balance;
+  }
+
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.018em;
+    line-height: 1.28;
+    text-wrap: balance;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+
+  /* Focus Rings */
+  :focus {
+    outline: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  /* Quiet Browser Scrollbar */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--bg-primary);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-color);
+    border-radius: var(--radius-xs);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+  }
+
+  /* Desktop Chrome vs Content Selection Discipline */
+  .sidebar,
+  button,
+  .btn,
+  .btn-icon,
+  .pill,
+  .chip,
+  .reviewer-chip,
+  .discover-tab,
+  .subtab,
+  .nav-item,
+  .media-mode-switcher,
+  .badge,
+  .tag-platform,
+  .tag-type,
+  .tag-language,
+  .lang-badge,
+  .genre-tag,
+  .watched-chip,
+  .sieved-out-chip,
+  .kbd-hint,
+  .control-checkbox {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .card-title,
+  .card-overview,
+  .discover-title,
+  .discover-overview,
+  .result-title,
+  .compact-title,
+  .channel-name,
+  .channel-pattern,
+  input,
+  textarea,
+  code,
+  pre {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  /* Base Native Form Controls (Discover selects, checkboxes, ranges never appear unstyled) */
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.48rem 2.1rem 0.48rem 0.72rem;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.84rem;
+    font-weight: 500;
+    line-height: 1.35;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%23a2a7bd' stroke-width='2'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.65rem center;
+    background-size: 14px;
+    transition:
+      border-color var(--duration-fast) var(--ease-out),
+      background-color var(--duration-fast) var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    select:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background-color: var(--bg-elevated);
+    }
+  }
+
+  select:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+    border-color: var(--accent-primary);
+  }
+
+  option {
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+
+  input[type="checkbox"] {
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+    width: 15px;
+    height: 15px;
+  }
+
+  input[type="range"] {
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+  }
+
+  /* Tabular & Lining Numerals across all Metrics, Scores, Years, Sliders, Steppers & Counts */
+  .rating-value,
+  .sieve-score-value,
+  .sieve-verdict-seal,
+  .sieve-verdict-num,
+  .score-cell,
+  .score-value,
+  .card-year-lang,
+  .card-submeta,
+  .season-score,
+  .compact-score-badge,
+  .scrape-show-rating,
+  .verdict-stars,
+  .verdict-count,
+  .context-ratings,
+  .discover-meta,
+  .rating-slider,
+  .sieve-slider-group,
+  .sieve-slider-value,
+  .filter-result-count,
+  .header-metric-pill,
+  .nav-badge,
+  .nav-item-count,
+  .stepper-group,
+  .stepper-value,
+  .enrichment-pill,
+  .subtab,
+  .db-stat-chip,
+  input[type="number"],
+  input[type="date"] {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+}

@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
-import { fetchDiscoverAtHome } from '../../utils/api';
-import { useToast } from '../../context/ToastContext';
-import DiscoverResults, { rowKey } from './DiscoverResults';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { showIdentityKey } from '../../domain/sieve.js';
+import { fetchDiscoverAtHome } from '../../services/discoveryClient.js';
+import { openExternalUrl } from '../../services/storageAdapter.js';
+import { useToast } from '../../context/ToastContext.jsx';
+import DiscoverResults, { DiscoverPoster } from './DiscoverResults.jsx';
 
 const WINDOW_OPTIONS = [
   { label: '3 months', value: 90 },
@@ -13,11 +15,11 @@ const AUDIENCE_OPTIONS = [60, 70, 80, 90];
 
 /**
  * "At Home" source: Rotten Tomatoes titles that recently started streaming with
- * a strong audience score. Controls live above the results, not in a modal, so
- * the first run honours the chosen window / audience / sort.
+ * a strong audience score.
  */
 export default function AtHomePanel({
   existingKeys,
+  watchlistKeys: watchlistKeysProp,
   mediaType = 'movie',
   onImportNewShows,
   onToggleWatchlist,
@@ -30,8 +32,37 @@ export default function AtHomePanel({
   const [minAudience, setMinAudience] = useState(70);
   const [sort, setSort] = useState('audience'); // 'audience' | 'date'
   const [isLoading, setIsLoading] = useState(false);
+  const [hasScanned, setHasScanned] = useState(false);
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState(null);
+
+  const abortRef = useRef(null);
+
+  // Synchronously clear stale rows when mediaType switches so movie rows are never imported as TV
+  const [seenMediaType, setSeenMediaType] = useState(mediaType);
+  if (seenMediaType !== mediaType) {
+    setSeenMediaType(mediaType);
+    setRows([]);
+    setMeta(null);
+    setHasScanned(false);
+    setIsLoading(false);
+  }
+
+  // Abort any in-flight scan when mediaType changes or component unmounts
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [mediaType]);
+
+  const watchlistKeys = useMemo(
+    () =>
+      watchlistKeysProp instanceof Set
+        ? watchlistKeysProp
+        : new Set((watchlist || []).map(showIdentityKey).filter(Boolean)),
+    [watchlistKeysProp, watchlist]
+  );
 
   const sortedRows = useMemo(() => {
     const list = [...rows];
@@ -53,14 +84,27 @@ export default function AtHomePanel({
   }, [rows, sort]);
 
   const handleDiscover = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const requestedMediaType = mediaType;
+
     setIsLoading(true);
     setRows([]);
+    setMeta(null);
+
     try {
-      const data = await fetchDiscoverAtHome(days, minAudience, sort, mediaType);
+      const data = await fetchDiscoverAtHome(days, minAudience, sort, requestedMediaType, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+
+      setHasScanned(true);
       if (data.error) {
         triggerToast(`Discovery error: ${data.error}`, 'error');
         return;
       }
+
       const items = data.shows || data.movies || [];
       setRows(items);
       setMeta({
@@ -76,20 +120,23 @@ export default function AtHomePanel({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       console.error(err);
+      setHasScanned(true);
       triggerToast(
         `Error discovering at-home ${noun}. Make sure the Python virtual environment is set up.`,
         'error'
       );
     } finally {
-      setIsLoading(false);
+      if (abortRef.current === controller) {
+        setIsLoading(false);
+      }
     }
   };
 
   const toShow = (m) => ({
     title: m.title,
     type: mediaType,
-    // Leave descriptive metadata empty — App's background resolver fills it in.
     language: '',
     genres: [],
     platform: '',
@@ -108,18 +155,21 @@ export default function AtHomePanel({
   });
 
   const handleImport = (selected) => {
-    if (selected.length && onImportNewShows) onImportNewShows(selected.map(toShow));
-    setRows([]);
+    if (selected.length && onImportNewShows) {
+      onImportNewShows(selected.map(toShow));
+    }
   };
-
-  const watchlistKeys = new Set(watchlist.map(rowKey));
 
   return (
     <div>
       <div className="discover-controls">
         <label className="control-group">
           Window
-          <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+          <select
+            className="filter-select"
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+          >
             {WINDOW_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -130,7 +180,11 @@ export default function AtHomePanel({
 
         <label className="control-group">
           Audience &ge;
-          <select value={minAudience} onChange={(e) => setMinAudience(Number(e.target.value))}>
+          <select
+            className="filter-select"
+            value={minAudience}
+            onChange={(e) => setMinAudience(Number(e.target.value))}
+          >
             {AUDIENCE_OPTIONS.map((v) => (
               <option key={v} value={v}>
                 {v}%
@@ -141,24 +195,39 @@ export default function AtHomePanel({
 
         <label className="control-group">
           Sort
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+          <select
+            className="filter-select"
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+          >
             <option value="audience">Audience score</option>
             <option value="date">Streaming date</option>
           </select>
         </label>
 
-        <button type="button" className="btn btn-primary" onClick={handleDiscover} disabled={isLoading}>
-          {isLoading ? 'Discovering…' : `Discover at-home ${noun} 🍅`}
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={handleDiscover}
+          disabled={isLoading}
+        >
+          {isLoading ? 'Discovering…' : `Discover at-home ${noun}`}
         </button>
       </div>
 
       {meta && (
         <div className="discover-meta">
-          <span>{meta.count} {noun}</span>
+          <span>
+            {meta.count} {noun}
+          </span>
           {meta.failedPages > 0 && (
-            <span className="warn">
-              ⚠ {meta.failedPages} page(s) failed to load (Rotten Tomatoes rate-limited). Results may
-              be incomplete — try again in a minute.
+            <span
+              className="warn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <AlertTriangle size={13} />
+              {meta.failedPages} page(s) rate-limited by Rotten Tomatoes — results may be
+              partial.
             </span>
           )}
         </div>
@@ -171,40 +240,69 @@ export default function AtHomePanel({
         importLabel="Import"
         searchPlaceholder={`Filter ${noun}…`}
         emptyText={`No at-home ${noun} match your filter.`}
-        onWatchlist={onToggleWatchlist ? (m) => onToggleWatchlist({ ...toShow(m), id: rowKey(m) }) : undefined}
-        isWatchlisted={(m) => watchlistKeys.has(rowKey(m))}
+        isLoading={isLoading}
+        hasScanned={hasScanned}
+        idleBrief={`Scan Rotten Tomatoes for ${noun} that recently started streaming at home with strong audience scores.`}
+        idleActionLabel={`Scan at-home ${noun}`}
+        onIdleAction={handleDiscover}
+        onWatchlist={
+          onToggleWatchlist
+            ? (m) => onToggleWatchlist({ ...toShow(m), id: showIdentityKey(m) })
+            : undefined
+        }
+        isWatchlisted={(m) => watchlistKeys.has(showIdentityKey(m))}
         renderRow={(m) => {
+          const audience = m.audienceScore ?? null;
           let ratingClass = 'rating-low';
-          if ((m.audienceScore ?? 0) >= 85) ratingClass = 'rating-high';
-          else if ((m.audienceScore ?? 0) >= 70) ratingClass = 'rating-mid';
+          if ((audience ?? 0) >= 85) ratingClass = 'rating-high';
+          else if ((audience ?? 0) >= 70) ratingClass = 'rating-mid';
+
           return (
             <>
-              {m.posterUrl ? (
-                <img className="discover-poster" src={m.posterUrl} alt={m.title} loading="lazy" />
-              ) : null}
+              <DiscoverPoster
+                posterUrl={m.posterUrl}
+                title={m.title}
+                mediaType={mediaType}
+              />
               <div className="discover-info">
                 <div className="discover-title">
                   <span>{m.title}</span>
+                  {m.year && <span className="muted">({m.year})</span>}
                   {m.url && (
-                    <a
-                      href={m.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="muted"
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => openExternalUrl(m.url)}
                       title="Open on Rotten Tomatoes"
+                      aria-label={`Open ${m.title} on Rotten Tomatoes`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        padding: '0.15rem 0.3rem',
+                        borderRadius: 'var(--radius-xs)',
+                        cursor: 'pointer',
+                      }}
                     >
-                      <ExternalLink size={11} />
-                    </a>
+                      <ExternalLink size={12} />
+                    </button>
                   )}
                 </div>
                 <div className="verdict-row">
                   <span className={`scrape-show-rating ${ratingClass}`}>
-                    🍅 {m.audienceScore != null ? `${m.audienceScore}%` : 'NA'}
+                    <span
+                      className={
+                        (audience ?? 0) >= 60 ? 'rt-dot-fresh' : 'rt-dot-rotten'
+                      }
+                      aria-hidden="true"
+                    />
+                    Audience {audience != null ? `${audience}%` : 'NA'}
                   </span>
                   <span className="verdict-count">
                     Critics {m.criticScore != null ? `${m.criticScore}%` : 'NA'}
                   </span>
-                  {m.streamingDate && <span className="muted">Streaming {m.streamingDate}</span>}
+                  {m.streamingDate && (
+                    <span className="muted">Streaming {m.streamingDate}</span>
+                  )}
                 </div>
               </div>
             </>

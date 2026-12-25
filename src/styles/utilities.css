@@ -1,0 +1,153 @@
+@layer utilities {
+  .muted {
+    color: var(--text-muted);
+    font-size: 0.82rem;
+  }
+
+  .warn {
+    color: var(--rating-gold);
+  }
+
+  .text-error {
+    color: var(--error);
+  }
+
+  .text-success {
+    color: var(--success);
+  }
+
+  .font-editorial {
+    font-family: var(--font-editorial);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  @keyframes spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* --- REDUCED MOTION ACCESSIBILITY (Preserves 150ms Opacity/Color Fades, Zero Transform Motion) --- */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms;
+      animation-iteration-count: 1;
+      scroll-behavior: auto;
+    }
+
+    .btn,
+    .btn-icon,
+    .pill,
+    .chip,
+    .reviewer-chip,
+    .discover-tab,
+    .subtab,
+    .nav-item,
+    .media-mode-btn,
+    .header-metric-pill,
+    .filter-reset-btn,
+    .inline-reset-btn,
+    .search-clear-btn,
+    .show-card,
+    .card-poster-img,
+    .card-action-icon-btn,
+    .card-edit-btn,
+    .card-refresh-btn,
+    .card-delete-btn,
+    .rating-clickable,
+    .sieved-out-metric-clickable,
+    .seasons-toggle-btn,
+    .seasons-drawer-wrap,
+    .youtube-menu,
+    .wheel-pool-btn,
+    .wheel-pool-option,
+    .decider-result-card,
+    .stepper-btn,
+    .star-rating-btn,
+    .file-upload-btn,
+    .theme-option,
+    .modal-overlay,
+    .modal-content,
+    .scrape-modal-backdrop,
+    .scrape-modal-content,
+    dialog.modal-dialog,
+    .toast,
+    .toast-action-btn,
+    .toast-close-btn {
+      transition-property: opacity, color, background-color, border-color;
+      transition-duration: 150ms;
+      transition-timing-function: ease;
+    }
+
+    .show-card:hover,
+    .show-card:hover .card-poster-img,
+    .btn:active:not(:disabled),
+    .btn-icon:active:not(:disabled),
+    .pill:active:not(:disabled),
+    .chip:active:not(:disabled),
+    .reviewer-chip:active:not(:disabled),
+    .discover-tab:active:not(:disabled),
+    .subtab:active:not(:disabled),
+    .nav-item:active:not(:disabled),
+    .media-mode-btn:active:not(:disabled),
+    .header-metric-pill:active:not(:disabled),
+    .filter-reset-btn:active:not(:disabled),
+    .inline-reset-btn:active:not(:disabled),
+    .search-clear-btn:active:not(:disabled),
+    .card-action-icon-btn:active:not(:disabled),
+    .card-edit-btn:active:not(:disabled),
+    .card-refresh-btn:active:not(:disabled),
+    .card-delete-btn:active:not(:disabled),
+    .rating-clickable:active,
+    .sieved-out-metric-clickable:active,
+    .seasons-toggle-btn:active:not(:disabled),
+    .wheel-pool-btn:active:not(:disabled),
+    .wheel-pool-option:active:not(:disabled),
+    .stepper-btn:active:not(:disabled),
+    .star-rating-btn:active:not(:disabled),
+    .file-upload-btn:active,
+    .theme-option:active:not(:disabled),
+    .modal-close-btn:active:not(:disabled),
+    .toast-action-btn:active:not(:disabled),
+    .toast-close-btn:active:not(:disabled) {
+      transform: none;
+    }
+
+    .skeleton,
+    .show-card-skeleton,
+    .discover-row-skeleton {
+      animation: none;
+      opacity: 0.62;
+    }
+  }
+}

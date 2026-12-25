@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { fetch91Mobiles } from '../../utils/api';
-import { useToast } from '../../context/ToastContext';
-import DiscoverResults, { rowKey } from './DiscoverResults';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { matchesMediaType, showIdentityKey } from '../../domain/sieve.js';
+import { fetch91Mobiles } from '../../services/discoveryClient.js';
+import { useToast } from '../../context/ToastContext.jsx';
+import DiscoverResults, { DiscoverPoster } from './DiscoverResults.jsx';
 
 const PREFERRED_LANGUAGES = ['tamil', 'malayalam', 'hindi', 'english'];
 const NON_PREFERRED_GENRES = [
@@ -15,10 +16,11 @@ const NON_PREFERRED_GENRES = [
 ];
 
 /**
- * "Weekly" source: the 91mobiles OTT release scrape, enriched with IMDb ids.
+ * "Weekly" source: 91mobiles OTT release calendar scrape, enriched with IMDb IDs.
  */
 export default function WeeklyPanel({
   existingKeys,
+  watchlistKeys: watchlistKeysProp,
   mediaType = 'movie',
   onImportNewShows,
   onToggleWatchlist,
@@ -28,14 +30,43 @@ export default function WeeklyPanel({
   const noun = mediaType === 'tv' ? 'TV releases' : 'movie releases';
 
   const [isScanning, setIsScanning] = useState(false);
+  const [hasScanned, setHasScanned] = useState(false);
   const [progress, setProgress] = useState('');
   const [scraped, setScraped] = useState([]);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
   const [showNonPreferredGenres, setShowNonPreferredGenres] = useState(false);
 
+  const abortRef = useRef(null);
+
+  // Synchronously clear stale rows when mediaType changes so movie rows are never imported as TV
+  const [seenMediaType, setSeenMediaType] = useState(mediaType);
+  if (seenMediaType !== mediaType) {
+    setSeenMediaType(mediaType);
+    setScraped([]);
+    setHasScanned(false);
+    setIsScanning(false);
+    setProgress('');
+  }
+
+  // Abort any in-flight scan when mediaType changes or component unmounts
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [mediaType]);
+
+  const watchlistKeys = useMemo(
+    () =>
+      watchlistKeysProp instanceof Set
+        ? watchlistKeysProp
+        : new Set((watchlist || []).map(showIdentityKey).filter(Boolean)),
+    [watchlistKeysProp, watchlist]
+  );
+
   const visibleRows = useMemo(() => {
     return scraped.filter((show) => {
-      if (mediaType === 'tv' ? show.type !== 'tv' : show.type === 'tv') return false;
+      if (!matchesMediaType(show, mediaType)) return false;
       const lang = (show.language || '').toLowerCase();
       if (!showAllLanguages && !PREFERRED_LANGUAGES.includes(lang)) return false;
       const genres = (show.genres || []).map((g) => g.toLowerCase());
@@ -47,13 +78,25 @@ export default function WeeklyPanel({
   }, [scraped, showAllLanguages, showNonPreferredGenres, mediaType]);
 
   const handleScan = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsScanning(true);
     setProgress('Connecting…');
     setScraped([]);
+
     try {
-      const data = await fetch91Mobiles((current, total, title) => {
-        setProgress(total === 0 ? title : `Resolving (${current}/${total}): ${title}`);
-      });
+      const data = await fetch91Mobiles(
+        (current, total, title) => {
+          if (controller.signal.aborted) return;
+          setProgress(total === 0 ? title : `Resolving (${current}/${total}): ${title}`);
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+
+      setHasScanned(true);
       if (data.shows && data.shows.length > 0) {
         setScraped(data.shows);
         setShowAllLanguages(false);
@@ -64,29 +107,42 @@ export default function WeeklyPanel({
         triggerToast('No releases found for this week.', 'error');
       }
     } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       console.error(err);
+      setHasScanned(true);
       triggerToast(
         `Error scanning weekly releases: ${err.message}. Make sure the Python virtual environment is set up.`,
         'error'
       );
     } finally {
-      setIsScanning(false);
-      setProgress('');
+      if (abortRef.current === controller) {
+        setIsScanning(false);
+        setProgress('');
+      }
     }
   };
 
   const handleImport = (selected) => {
-    if (selected.length && onImportNewShows) onImportNewShows(selected);
-    setScraped([]);
+    if (selected.length && onImportNewShows) {
+      onImportNewShows(
+        selected.map((s) => ({
+          ...s,
+          type: s.type || mediaType,
+        }))
+      );
+    }
   };
-
-  const watchlistKeys = new Set(watchlist.map(rowKey));
 
   return (
     <div>
       <div className="discover-controls">
-        <button type="button" className="btn btn-primary" onClick={handleScan} disabled={isScanning}>
-          {isScanning ? progress || 'Scanning…' : `Scan weekly ${noun} ⚡`}
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={handleScan}
+          disabled={isScanning}
+        >
+          {isScanning ? progress || 'Scanning…' : `Scan weekly ${noun}`}
         </button>
 
         <label className="control-checkbox">
@@ -104,7 +160,7 @@ export default function WeeklyPanel({
             checked={showNonPreferredGenres}
             onChange={(e) => setShowNonPreferredGenres(e.target.checked)}
           />
-          <span>Show non-preferred genres (reality, documentary, animation)</span>
+          <span>Include reality, documentary &amp; animation</span>
         </label>
       </div>
 
@@ -114,23 +170,38 @@ export default function WeeklyPanel({
         onImport={handleImport}
         importLabel="Import"
         searchPlaceholder={`Filter ${noun}…`}
-        emptyText="No releases match the current language / genre preferences."
+        emptyText="No releases match your current language and genre filters."
+        isLoading={isScanning}
+        loadingCaption={progress || 'Scanning weekly OTT releases…'}
+        hasScanned={hasScanned}
+        idleBrief={`Fetch this week's new Indian & international OTT ${noun} from 91mobiles, automatically matched with IMDb metadata.`}
+        idleActionLabel={`Scan weekly ${noun}`}
+        onIdleAction={handleScan}
         onWatchlist={
           onToggleWatchlist
-            ? (s) => onToggleWatchlist({ ...s, id: rowKey(s) })
+            ? (s) =>
+                onToggleWatchlist({
+                  ...s,
+                  type: s.type || mediaType,
+                  id: showIdentityKey(s),
+                })
             : undefined
         }
-        isWatchlisted={(s) => watchlistKeys.has(rowKey(s))}
+        isWatchlisted={(s) => watchlistKeys.has(showIdentityKey(s))}
         renderRow={(show) => {
           const imdb = show.ratings?.imdb ?? null;
           let ratingClass = 'rating-low';
           if (imdb >= 7.5) ratingClass = 'rating-high';
           else if (imdb >= 6.0) ratingClass = 'rating-mid';
+
           return (
             <>
-              {show.posterUrl ? (
-                <img className="discover-poster" src={show.posterUrl} alt={show.title} loading="lazy" />
-              ) : null}
+              <DiscoverPoster
+                posterUrl={show.posterUrl}
+                title={show.title}
+                language={show.language}
+                mediaType={show.type || mediaType}
+              />
               <div className="discover-info">
                 <div className="discover-title">
                   <span>{show.title}</span>
@@ -138,7 +209,9 @@ export default function WeeklyPanel({
                 </div>
                 <div className="verdict-row">
                   {imdb != null ? (
-                    <span className={`scrape-show-rating ${ratingClass}`}>★ {imdb.toFixed(1)}</span>
+                    <span className={`scrape-show-rating ${ratingClass}`}>
+                      ★ {Number(imdb).toFixed(1)}
+                    </span>
                   ) : (
                     <span className="scrape-show-rating">Rating NA</span>
                   )}

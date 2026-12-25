@@ -1,45 +1,55 @@
 import sys
 import json
 import re
-import unicodedata
 import urllib.parse
 
-try:
-    from curl_cffi import requests as creq
-    HAS_CURL_CFFI = True
-except ImportError:
-    creq = None
-    HAS_CURL_CFFI = False
-
-import requests
 from bs4 import BeautifulSoup
 
-DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    'Accept-Language': 'en-US,en;q=0.9',
-}
+from _http import (
+    DEFAULT_HEADERS,
+    create_session as _http_create_session,
+    get_with_retry,
+    normalize_title as _normalize_title,
+    parse_year as _parse_year,
+)
 
 
 def _create_session():
-    if HAS_CURL_CFFI:
-        return creq.Session(impersonate="chrome")
-    return requests.Session()
+    return _http_create_session()
 
 
-def _normalize_title(title):
-    if not title:
-        return ''
-    decomposed = unicodedata.normalize('NFKD', title)
-    ascii_text = ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
-    ascii_text = ascii_text.lower().replace('&', ' and ')
-    return re.sub(r'[^a-z0-9]+', ' ', ascii_text).strip()
-
-
-def _parse_year(raw):
-    if not raw:
+def _valid_rating(value):
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
         return None
-    m = re.search(r'\d{4}', str(raw))
-    return int(m.group(0)) if m else None
+    return num if 0 <= num <= 5 else None
+
+
+def _iter_jsonld_objects(parsed):
+    """Yield candidate JSON-LD dicts from top-level objects, lists, and @graph arrays."""
+    if isinstance(parsed, dict):
+        yield parsed
+        graph = parsed.get('@graph')
+        if isinstance(graph, list):
+            for item in graph:
+                yield from _iter_jsonld_objects(item)
+    elif isinstance(parsed, list):
+        for item in parsed:
+            yield from _iter_jsonld_objects(item)
+
+
+def _is_movie_ld(obj):
+    if not isinstance(obj, dict):
+        return False
+    if 'aggregateRating' in obj:
+        return True
+    ld_type = obj.get('@type')
+    if ld_type == 'Movie':
+        return True
+    if isinstance(ld_type, list) and 'Movie' in ld_type:
+        return True
+    return False
 
 
 def _extract_slug_from_url(final_url):
@@ -60,11 +70,14 @@ def parse_film_page(html, page_url=''):
         raw = re.sub(r'/\*\s*<!\[CDATA\[\s*\*/|\s*/\*\s*\]\]>\s*\*/', '', script.string).strip()
         try:
             parsed = json.loads(raw)
-            if isinstance(parsed, dict) and ('aggregateRating' in parsed or parsed.get('@type') == 'Movie'):
-                ld_data = parsed
-                break
         except Exception:
             continue
+        for obj in _iter_jsonld_objects(parsed):
+            if _is_movie_ld(obj):
+                ld_data = obj
+                break
+        if ld_data:
+            break
 
     title = ld_data.get('name')
     if not title:
@@ -78,17 +91,14 @@ def parse_film_page(html, page_url=''):
 
     rating = None
     agg = ld_data.get('aggregateRating') or {}
-    if agg.get('ratingValue') is not None:
-        try:
-            rating = float(agg['ratingValue'])
-        except (TypeError, ValueError):
-            rating = None
+    if isinstance(agg, dict) and agg.get('ratingValue') is not None:
+        rating = _valid_rating(agg['ratingValue'])
     if rating is None:
         tw_meta = soup.find('meta', attrs={'name': 'twitter:data2'})
         if tw_meta and tw_meta.get('content'):
             m = re.search(r'([0-9]+(?:\.[0-9]+)?)\s+out\s+of\s+5', tw_meta['content'])
             if m:
-                rating = float(m.group(1))
+                rating = _valid_rating(m.group(1))
 
     canonical_url = ld_data.get('url') or page_url
     if not canonical_url:
@@ -233,11 +243,13 @@ def fetch_letterboxd(query, year=None, imdb_id=None, is_tv=False):
         # 1. Fast, exact path: Letterboxd resolves IMDb IDs via /imdb/<tt...>/ redirect
         if clean_imdb:
             try:
-                r = session.get(
+                r = get_with_retry(
                     f"https://letterboxd.com/imdb/{urllib.parse.quote(clean_imdb)}/",
+                    session=session,
                     headers=DEFAULT_HEADERS,
                     allow_redirects=True,
                     timeout=10,
+                    retries=2,
                 )
                 if r.status_code == 200 and _extract_slug_from_url(r.url):
                     parsed = parse_film_page(r.text, r.url)
@@ -251,7 +263,13 @@ def fetch_letterboxd(query, year=None, imdb_id=None, is_tv=False):
 
         # 2. Search Letterboxd films when IMDb redirect wasn't available or didn't resolve
         search_url = f"https://letterboxd.com/s/search/films/{urllib.parse.quote(query)}/"
-        s_res = session.get(search_url, headers=DEFAULT_HEADERS, timeout=10)
+        s_res = get_with_retry(
+            search_url,
+            session=session,
+            headers=DEFAULT_HEADERS,
+            timeout=10,
+            retries=2,
+        )
         if s_res.status_code != 200:
             return {"error": f"Failed to search Letterboxd (status {s_res.status_code})"}
 
@@ -283,7 +301,13 @@ def fetch_letterboxd(query, year=None, imdb_id=None, is_tv=False):
 
         for slug in ordered_candidates:
             film_url = f"https://letterboxd.com/film/{slug}/"
-            f_res = session.get(film_url, headers=DEFAULT_HEADERS, timeout=10)
+            f_res = get_with_retry(
+                film_url,
+                session=session,
+                headers=DEFAULT_HEADERS,
+                timeout=10,
+                retries=2,
+            )
             if f_res.status_code != 200:
                 continue
             parsed = parse_film_page(f_res.text, f_res.url or film_url)

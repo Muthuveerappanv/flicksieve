@@ -7,11 +7,13 @@ measured 38% of films covered by trusted reviewers have no Letterboxd entry
 at all.
 
 Usage:
-    discover_indian.py [handles] [max_age_days] [min_reviewers]
+    discover_indian.py [window_days] [languages] [min_rating] [min_critics] [include_youtube]
 
-    handles        comma-separated YouTube handles (default: from reviewers.json)
-    max_age_days   only reviews newer than this (default: 60)
-    min_reviewers  minimum distinct reviewers per film (default: 1)
+    window_days      only reviews newer than this or preset 3m/6m (default: 90)
+    languages        comma-separated languages to include (default: all)
+    min_rating       minimum average critic star rating 0-5 (default: none)
+    min_critics      minimum distinct critics per film (default: 1)
+    include_youtube  "true" to also scrape trusted YouTube channels (default: false)
 
 Prints a single JSON object on stdout.
 """
@@ -25,11 +27,20 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from urllib.parse import urlparse
 
-from curl_cffi import requests as creq
+from _http import get_thread_session, get_with_retry
 
 # Plain urllib FAILS to resolve YouTube handles; browser TLS impersonation is required.
 IMPERSONATE = "chrome"
 REQUEST_HEADERS = {"Accept-Language": "en-US,en;q=0.9"}
+
+MONTH_MAP = {
+    m: i
+    for i, m in enumerate(
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        start=1,
+    )
+}
 
 CRITIC_FEEDS = {
     "The Hindu": "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
@@ -233,15 +244,20 @@ def parse_relative_date(text):
 
 
 def _fetch(url, timeout=30, retries=3):
-    for attempt in range(retries):
-        try:
-            r = creq.get(url, impersonate=IMPERSONATE, timeout=timeout, headers=REQUEST_HEADERS)
-            if r.status_code == 200:
-                return r.text
-        except Exception:
-            pass
-        if attempt < retries - 1:
-            time.sleep(0.8 * (attempt + 1))
+    try:
+        session = get_thread_session(impersonate=IMPERSONATE, use_curl_cffi=True)
+        r = get_with_retry(
+            url,
+            session=session,
+            headers=REQUEST_HEADERS,
+            timeout=timeout,
+            retries=retries,
+            backoff=0.8,
+        )
+        if r.status_code == 200:
+            return r.text
+    except Exception:
+        return None
     return None
 
 
@@ -503,18 +519,12 @@ def _article_date(html, url):
             return match.group(1)
     match = re.search(r"PUBLISHED DATE\s*:\s*(\d{1,2})/(\w{3})/(\d{4})", html or "", re.I)
     if match:
-        months = {m: i for i, m in enumerate(
-            ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], start=1)}
-        month = months.get(match.group(2).title())
+        month = MONTH_MAP.get(match.group(2).title())
         if month:
             return f"{match.group(3)}-{month:02d}-{int(match.group(1)):02d}"
     match = re.search(r"/(\d{4})/(\w{3})/(\d{2})/", url or "")
     if match:
-        months = {m: i for i, m in enumerate(
-            ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], start=1)}
-        month = months.get(match.group(2).title())
+        month = MONTH_MAP.get(match.group(2).title())
         if month:
             return f"{match.group(1)}-{month:02d}-{int(match.group(3)):02d}"
     return None
@@ -576,18 +586,25 @@ def _fetch_article(args):
     }
 
 
-def scrape_critic_site(outlet, config, window_days=90, workers=6):
-    """Collect reviews from one outlet's paginated section. Never raises."""
+def scrape_critic_site(outlet, config, window_days=90, workers=4, _raise_on_fetch_error=False):
+    """Collect reviews from one outlet's paginated section."""
     urls = []
+    seen_urls = set()
     base_url = config.get("base_url", "")
     for page in range(1, config["max_pages"] + 1):
         target = config["template"].format(page=page)
         html = _fetch(target, timeout=25, retries=2)
         if not html:
+            if page == 1 and _raise_on_fetch_error:
+                raise RuntimeError(f"Failed to fetch listing page for {outlet}: {target}")
             break
         found = re.findall(config["link_pattern"], html)
-        resolved = [resolve_link(u, base_url) for u in found]
-        new = [u for u in dict.fromkeys(resolved) if u not in urls]
+        new = []
+        for raw_u in found:
+            u = resolve_link(raw_u, base_url)
+            if u not in seen_urls:
+                seen_urls.add(u)
+                new.append(u)
         if not new:
             break          # pagination exhausted or repeating
         urls.extend(new)
@@ -603,22 +620,28 @@ def scrape_critic_site(outlet, config, window_days=90, workers=6):
 
 
 def scrape_all_critic_sites(window_days=90, languages=None, outlets=None):
-    """Scrape every configured outlet. Returns (reviews, failed_outlets)."""
+    """Scrape every configured outlet. Returns (reviews, failed_outlets).
+
+    Only actual HTTP/parse failures are added to failed_outlets; an outlet that
+    returns a valid listing page with zero matching reviews is NOT treated as failed.
+    """
     selected = outlets or list(CRITIC_SITES)
     reviews, failed = [], []
 
     def one(name):
         try:
-            return name, scrape_critic_site(name, CRITIC_SITES[name], window_days)
+            return name, scrape_critic_site(
+                name, CRITIC_SITES[name], window_days, workers=4, _raise_on_fetch_error=True
+            )
         except Exception:
             return name, None
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         for name, result in pool.map(one, selected):
-            if result:
-                reviews.extend(result)
-            else:
+            if result is None:
                 failed.append(name)
+            else:
+                reviews.extend(result)
 
     if languages:
         wanted = {l.title() for l in languages}
@@ -840,12 +863,15 @@ query Find($q:String!){
 
 def _imdb_post(payload):
     try:
-        r = creq.post(IMDB_GQL_URL, json=payload, headers=IMDB_HEADERS,
-                      impersonate=IMPERSONATE, timeout=25)
+        session = get_thread_session(impersonate=IMPERSONATE, use_curl_cffi=True)
+        r = session.post(IMDB_GQL_URL, json=payload, headers=IMDB_HEADERS, timeout=25)
         data = r.json()
         return None if "errors" in data else data.get("data")
     except Exception:
         return None
+
+
+_TV_TITLE_TYPES = {"tvSeries", "tvMiniSeries", "tvEpisode", "tvSeason", "tvSpecial", "videoGame", "podcastSeries"}
 
 
 def enrich_film(film):
@@ -863,12 +889,21 @@ def enrich_film(film):
 
     data = _imdb_post({"query": IMDB_SEARCH, "variables": {"q": film["film"]}})
     if data:
+        candidates = []
         for edge in (data.get("mainSearch") or {}).get("edges", []):
             entity = (edge.get("node") or {}).get("entity") or {}
             if not entity.get("id"):
                 continue
             if normalize_title((entity.get("titleText") or {}).get("text")) != film["filmKey"]:
                 continue
+            title_type_id = (entity.get("titleType") or {}).get("id") or ""
+            if title_type_id in _TV_TITLE_TYPES:
+                continue
+            priority = 0 if title_type_id == "movie" else 1
+            candidates.append((priority, entity))
+        if candidates:
+            candidates.sort(key=lambda item: item[0])
+            entity = candidates[0][1]
             film["imdbId"] = entity["id"]
             film["year"] = (entity.get("releaseYear") or {}).get("year")
             film["posterUrl"] = (entity.get("primaryImage") or {}).get("url")
@@ -877,7 +912,6 @@ def enrich_film(film):
             film["genres"] = [g["genre"]["text"] for g in (entity.get("titleGenres") or {}).get("genres", [])]
             langs = (entity.get("spokenLanguages") or {}).get("spokenLanguages") or []
             film["language"] = langs[0]["text"] if langs else None
-            break
 
     try:
         from fetch_letterboxd import fetch_letterboxd
@@ -940,9 +974,13 @@ def load_handles():
 
 def discover(window_days=90, languages=None, min_critics=1, min_rating=None,
              include_youtube=False, handles=None, outlets=None, enrich=True):
-    """Critic websites are primary; YouTube is opt-in."""
+    """Critic websites are primary; YouTube is opt-in.
+
+    Language filtering is applied once inside aggregate_critics so unlabelled
+    reviews belonging to a matching film are preserved for consensus/stars.
+    """
     critic_reviews, failed_outlets = scrape_all_critic_sites(
-        window_days=window_days, languages=languages, outlets=outlets)
+        window_days=window_days, languages=None, outlets=outlets)
 
     youtube_reviews, failed_handles = [], []
     if include_youtube:

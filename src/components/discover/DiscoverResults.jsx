@@ -1,39 +1,60 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Bookmark } from 'lucide-react';
+import { Bookmark, Film, Search, Tv, X } from 'lucide-react';
+import { getPosterGradientClass, showIdentityKey } from '../../domain/sieve.js';
 
 /**
- * Stable identity for a discovery row. Same-named films across years (or a
- * remake vs. the original) must not collide, so prefer the IMDb id and fall
- * back to a title+year composite. `shows` records, at-home rows, weekly-scrape
- * rows and India rows all carry `imdbId` + a title-ish field + `year`.
+ * Stable canonical identity for a discovery row, delegating to `showIdentityKey`.
  */
 export function rowKey(row) {
-  if (!row) return '';
-  if (row.imdbId) return String(row.imdbId);
-  const title = (row.title || row.film || '').toLowerCase().trim().replace(/\s+/g, ' ');
-  const year = row.year ?? row.releaseYear ?? '';
-  return `${title}__${year}`;
+  return showIdentityKey(row);
 }
 
 /**
- * Shared results surface for every Discover source: a filter box, a select-all,
- * per-row checkboxes, an "In database" badge for rows already known, an optional
- * add-to-watchlist affordance and an "Import N" button.
- *
- * Existence is an O(1) `Set` lookup — callers pass a memoized `existingKeys`
- * built with `rowKey`; never a per-row `shows.some(...)` scan.
- *
- * @param {object}   props
- * @param {Array}    props.rows          rows to show (already sorted by the caller)
- * @param {Set}      props.existingKeys  keys (via rowKey) already in the DB
- * @param {Function} props.onImport      (selectedRows) => void
- * @param {Function} props.renderRow     (row, { existing }) => ReactNode  — the row body
- * @param {string}   [props.importLabel] button label prefix (default "Import")
- * @param {string}   [props.searchPlaceholder]
- * @param {Function} [props.getText]     (row) => string used by the filter box
- * @param {string}   [props.emptyText]   shown when the filter hides everything
- * @param {Function} [props.onWatchlist] (row) => void — renders a bookmark button when set
- * @param {Function} [props.isWatchlisted] (row) => boolean
+ * 2:3 discovery poster thumbnail with graceful `onError` fallback to language
+ * gradient + Film / Tv glyph.
+ */
+export function DiscoverPoster({
+  posterUrl,
+  title,
+  language,
+  mediaType = 'movie',
+  className = 'discover-poster',
+}) {
+  const [failedUrl, setFailedUrl] = useState(null);
+  const hasValidPoster = Boolean(posterUrl) && failedUrl !== posterUrl;
+
+  if (hasValidPoster) {
+    return (
+      <img
+        className={className}
+        src={posterUrl}
+        alt={title || 'Poster'}
+        loading="lazy"
+        onError={() => setFailedUrl(posterUrl)}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${className} ${getPosterGradientClass(language)}`}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: 'var(--text-muted)',
+      }}
+      aria-hidden="true"
+    >
+      {mediaType === 'tv' ? <Tv size={18} /> : <Film size={18} />}
+    </div>
+  );
+}
+
+/**
+ * Shared results surface for every Discover source: loading skeletons, calm pre-scan
+ * source brief, filter box with inline clear, select-all, per-row checkboxes,
+ * reactive "In database" badge, watchlist toggle, and "Import N" action.
  */
 export default function DiscoverResults({
   rows = [],
@@ -46,20 +67,27 @@ export default function DiscoverResults({
   emptyText = 'Nothing matches your filter.',
   onWatchlist,
   isWatchlisted,
+  isLoading = false,
+  loadingCaption = '',
+  hasScanned = false,
+  idleBrief = '',
+  idleActionLabel = '',
+  onIdleAction,
 }) {
   const keys = existingKeys instanceof Set ? existingKeys : new Set();
   const [term, setTerm] = useState('');
   const [selection, setSelection] = useState({});
 
-  // Re-seed selection whenever the row set changes (React's "adjust state while
-  // rendering" pattern): preselect everything not already in the database.
+  // Re-seed selection whenever the row set changes: preselect everything not in DB.
   const [seenRows, setSeenRows] = useState(null);
   if (seenRows !== rows) {
     setSeenRows(rows);
     const preset = {};
     rows.forEach((r) => {
       const k = rowKey(r);
-      preset[k] = !keys.has(k);
+      if (k) {
+        preset[k] = !keys.has(k);
+      }
     });
     setSelection(preset);
   }
@@ -69,6 +97,52 @@ export default function DiscoverResults({
     if (!t) return rows;
     return rows.filter((r) => getText(r).toLowerCase().includes(t));
   }, [rows, term, getText]);
+
+  if (isLoading) {
+    return (
+      <div className="discover-grid" aria-busy="true" aria-live="polite">
+        {loadingCaption && <div className="discover-meta">{loadingCaption}</div>}
+        {Array.from({ length: 5 }, (_, idx) => (
+          <div key={idx} className="discover-row-skeleton">
+            <div className="discover-poster" />
+            <div
+              className="discover-info"
+              style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}
+            >
+              <div className="skeleton-line-lg" />
+              <div className="skeleton-line-sm" />
+              <div className="skeleton-line" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (rows.length === 0) {
+    if (!hasScanned && idleBrief) {
+      return (
+        <div className="empty-state">
+          <p>{idleBrief}</p>
+          {onIdleAction && idleActionLabel && (
+            <div className="empty-state-actions">
+              <button type="button" className="btn btn-primary" onClick={onIdleAction}>
+                {idleActionLabel}
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+    if (hasScanned) {
+      return (
+        <div className="empty-state">
+          <p>{emptyText}</p>
+        </div>
+      );
+    }
+    return null;
+  }
 
   const selectableVisible = visible.filter((r) => !keys.has(rowKey(r)));
   const selectedRows = selectableVisible.filter((r) => selection[rowKey(r)]);
@@ -85,7 +159,7 @@ export default function DiscoverResults({
       return next;
     });
 
-  if (rows.length === 0) return null;
+  const seenReactKeys = new Set();
 
   return (
     <>
@@ -98,7 +172,19 @@ export default function DiscoverResults({
             value={term}
             onChange={(e) => setTerm(e.target.value)}
           />
+          {term && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              onClick={() => setTerm('')}
+              aria-label="Clear filter"
+              title="Clear filter"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
+
         <label className="control-checkbox">
           <input
             type="checkbox"
@@ -108,6 +194,7 @@ export default function DiscoverResults({
           />
           <span>Select all</span>
         </label>
+
         <button
           type="button"
           className="btn btn-primary"
@@ -124,16 +211,22 @@ export default function DiscoverResults({
             <p>{emptyText}</p>
           </div>
         ) : (
-          visible.map((row) => {
+          visible.map((row, idx) => {
             const k = rowKey(row);
+            const reactKey = k && !seenReactKeys.has(k) ? k : `${k || 'row'}__${idx}`;
+            if (k) seenReactKeys.add(k);
+
             const existing = keys.has(k);
+            const watchlisted = Boolean(isWatchlisted && isWatchlisted(row));
+
             return (
-              <div key={k} className={`discover-row ${existing ? 'is-existing' : ''}`}>
+              <div key={reactKey} className={`discover-row ${existing ? 'is-existing' : ''}`}>
                 <input
                   type="checkbox"
-                  checked={!!selection[k] && !existing}
+                  checked={Boolean(selection[k]) && !existing}
                   disabled={existing}
                   onChange={() => toggle(k)}
+                  aria-label={`Select ${getText(row)}`}
                 />
                 {renderRow(row, { existing })}
                 <div className="discover-row-aside">
@@ -142,18 +235,12 @@ export default function DiscoverResults({
                     <button
                       type="button"
                       className="btn btn-secondary btn-icon"
-                      title={
-                        isWatchlisted && isWatchlisted(row)
-                          ? 'Remove from Watchlist'
-                          : 'Add to Watchlist'
-                      }
+                      title={watchlisted ? 'Remove from Watchlist' : 'Add to Watchlist'}
+                      aria-label={watchlisted ? 'Remove from Watchlist' : 'Add to Watchlist'}
                       onClick={() => onWatchlist(row)}
                       style={{ padding: '0.35rem 0.5rem' }}
                     >
-                      <Bookmark
-                        size={12}
-                        fill={isWatchlisted && isWatchlisted(row) ? 'currentColor' : 'none'}
-                      />
+                      <Bookmark size={12} fill={watchlisted ? 'currentColor' : 'none'} />
                     </button>
                   )}
                 </div>

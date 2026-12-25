@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { MonitorPlay, Newspaper } from 'lucide-react';
-import { fetchDiscoverIndian, openExternalUrl } from '../utils/api';
-import { useToast } from '../context/ToastContext';
-import DiscoverResults, { rowKey } from './discover/DiscoverResults';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, MonitorPlay, Newspaper } from 'lucide-react';
+import { showIdentityKey } from '../domain/sieve.js';
+import { fetchDiscoverIndian } from '../services/discoveryClient.js';
+import { openExternalUrl } from '../services/storageAdapter.js';
+import { useToast } from '../context/ToastContext.jsx';
+import DiscoverResults, { DiscoverPoster } from './discover/DiscoverResults.jsx';
 
 const WINDOW_OPTIONS = [
   { label: 'Last 3 months', value: 90 },
@@ -13,10 +15,6 @@ const ALL_LANGUAGES = ['Tamil', 'Telugu', 'Malayalam', 'Hindi'];
 
 /**
  * India source panel: critic-first discovery of Indian-language films.
- *
- * NOTE: the "Also check my YouTube reviewers" checkbox toggles a backend
- * supplement — the discover-indian service uses its own curated reviewer list,
- * not the app's `reviewers` collection.
  */
 export default function SieveIndia({
   shows = [],
@@ -25,6 +23,7 @@ export default function SieveIndia({
   onToggleWatchlist,
   watchlist = [],
   existingKeys: existingKeysProp,
+  watchlistKeys: watchlistKeysProp,
 }) {
   const { triggerToast } = useToast();
 
@@ -35,12 +34,33 @@ export default function SieveIndia({
   const [sortBy, setSortBy] = useState('score');
 
   const [isLoading, setIsLoading] = useState(false);
+  const [hasScanned, setHasScanned] = useState(false);
   const [meta, setMeta] = useState(null);
   const [films, setFilms] = useState([]);
 
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   const existingKeys = useMemo(
-    () => existingKeysProp instanceof Set ? existingKeysProp : new Set(shows.map(rowKey)),
+    () =>
+      existingKeysProp instanceof Set
+        ? existingKeysProp
+        : new Set((shows || []).map(showIdentityKey).filter(Boolean)),
     [existingKeysProp, shows]
+  );
+
+  const watchlistKeys = useMemo(
+    () =>
+      watchlistKeysProp instanceof Set
+        ? watchlistKeysProp
+        : new Set((watchlist || []).map(showIdentityKey).filter(Boolean)),
+    [watchlistKeysProp, watchlist]
   );
 
   const sortedFilms = useMemo(() => {
@@ -54,19 +74,35 @@ export default function SieveIndia({
   }, [films, sortBy]);
 
   const handleDiscover = async () => {
+    if (selectedLanguages.length === 0) {
+      triggerToast('Select at least one language to discover Indian films.', 'error');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsLoading(true);
     setFilms([]);
+    setMeta(null);
+
     try {
       const data = await fetchDiscoverIndian({
         windowDays,
         languages: selectedLanguages,
         minRating: minRating > 0 ? minRating : null,
         includeYoutube,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
+
+      setHasScanned(true);
       if (data.error) {
         triggerToast(data.error, 'error');
         return;
       }
+
       setFilms(data.films || []);
       setMeta({
         count: data.count,
@@ -77,9 +113,13 @@ export default function SieveIndia({
         failedReviewers: data.failedReviewers || [],
       });
     } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
+      setHasScanned(true);
       triggerToast(`Discovery failed: ${err.message}`, 'error');
     } finally {
-      setIsLoading(false);
+      if (abortRef.current === controller) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -101,25 +141,26 @@ export default function SieveIndia({
   });
 
   const handleImport = (selected) => {
-    if (selected.length && onImportNewShows) onImportNewShows(selected.map(toShow));
-    setFilms([]);
-    setMeta(null);
+    if (selected.length && onImportNewShows) {
+      onImportNewShows(selected.map(toShow));
+    }
   };
-
-  const watchlistKeys = new Set(watchlist.map(rowKey));
 
   return (
     <div>
       <p className="section-subtitle">
-        Handpicked, credible Indian critic reviews for Tamil, Telugu, Malayalam, and Hindi films.
-        Ranked by professional critic verdicts &mdash; IMDb and Letterboxd scores are shown only as
-        context.
+        Handpicked Indian film journalism across Tamil, Telugu, Malayalam, and Hindi cinema.
+        Ranked by professional critic verdicts, with IMDb and Letterboxd shown for context.
       </p>
 
       <div className="discover-controls">
         <label className="control-group">
           Window
-          <select value={windowDays} onChange={(e) => setWindowDays(Number(e.target.value))}>
+          <select
+            className="filter-select"
+            value={windowDays}
+            onChange={(e) => setWindowDays(Number(e.target.value))}
+          >
             {WINDOW_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -165,7 +206,11 @@ export default function SieveIndia({
 
         <label className="control-group">
           Sort
-          <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+          <select
+            className="filter-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
             <option value="score">Best reviewed</option>
             <option value="rating">Highest rated</option>
             <option value="critics">Most reviewed</option>
@@ -173,16 +218,24 @@ export default function SieveIndia({
           </select>
         </label>
 
-        <label className="control-checkbox">
+        <label
+          className="control-checkbox"
+          title="Checks FlickSieve's curated Indian YouTube film-critic roster (separate from your custom YouTube reviewer channels in Settings)."
+        >
           <input
             type="checkbox"
             checked={includeYoutube}
             onChange={(e) => setIncludeYoutube(e.target.checked)}
           />
-          <span>Also check my YouTube reviewers</span>
+          <span>Include curated YouTube film critics</span>
         </label>
 
-        <button type="button" className="btn btn-primary" onClick={handleDiscover} disabled={isLoading}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={handleDiscover}
+          disabled={isLoading}
+        >
           {isLoading ? 'Checking reviews…' : 'Discover films'}
         </button>
       </div>
@@ -191,12 +244,26 @@ export default function SieveIndia({
         <div className="discover-meta">
           <span>{meta.count} films</span>
           <span>{meta.criticReviewCount} press reviews</span>
-          {meta.youtubeReviewCount > 0 && <span>{meta.youtubeReviewCount} YouTube reviews</span>}
+          {meta.youtubeReviewCount > 0 && (
+            <span>{meta.youtubeReviewCount} YouTube reviews</span>
+          )}
           {meta.failedOutlets?.length > 0 && (
-            <span className="warn">⚠ unreachable outlets: {meta.failedOutlets.join(', ')}</span>
+            <span
+              className="warn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <AlertTriangle size={13} />
+              Unreachable outlets: {meta.failedOutlets.join(', ')}
+            </span>
           )}
           {meta.failedReviewers?.length > 0 && (
-            <span className="warn">⚠ unreachable reviewers: {meta.failedReviewers.join(', ')}</span>
+            <span
+              className="warn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <AlertTriangle size={13} />
+              Unreachable critics: {meta.failedReviewers.join(', ')}
+            </span>
           )}
         </div>
       )}
@@ -209,15 +276,25 @@ export default function SieveIndia({
         searchPlaceholder="Filter films…"
         getText={(f) => f.film || ''}
         emptyText="No films match your filter."
+        isLoading={isLoading}
+        hasScanned={hasScanned}
+        idleBrief="Aggregate recent Tamil, Telugu, Malayalam, and Hindi reviews from trusted Indian film publications."
+        idleActionLabel="Discover Indian films"
+        onIdleAction={handleDiscover}
         onWatchlist={
-          onToggleWatchlist ? (f) => onToggleWatchlist({ ...toShow(f), id: rowKey(f) }) : undefined
+          onToggleWatchlist
+            ? (f) => onToggleWatchlist({ ...toShow(f), id: showIdentityKey(f) })
+            : undefined
         }
-        isWatchlisted={(f) => watchlistKeys.has(rowKey(f))}
+        isWatchlisted={(f) => watchlistKeys.has(showIdentityKey(f))}
         renderRow={(f) => (
           <>
-            {f.posterUrl && (
-              <img className="discover-poster" src={f.posterUrl} alt={f.film} loading="lazy" />
-            )}
+            <DiscoverPoster
+              posterUrl={f.posterUrl}
+              title={f.film}
+              language={f.language}
+              mediaType="movie"
+            />
             <div className="discover-info">
               <div className="discover-title">
                 <span>{f.film}</span>
@@ -225,7 +302,9 @@ export default function SieveIndia({
               </div>
 
               <div className="verdict-row">
-                <span className="verdict-stars">{f.avgStars ? `★ ${f.avgStars}/5` : '★ —'}</span>
+                <span className="verdict-stars">
+                  {f.avgStars ? `★ ${f.avgStars}/5` : '★ —'}
+                </span>
                 <span className="verdict-count">
                   {f.criticCount} critic{f.criticCount === 1 ? '' : 's'}
                 </span>

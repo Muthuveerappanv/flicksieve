@@ -6,10 +6,10 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
-import requests
+from _http import DEFAULT_HEADERS, get_thread_session, get_with_retry
 
 HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    **DEFAULT_HEADERS,
     'Accept': 'application/json',
 }
 
@@ -29,9 +29,10 @@ def _score_int(score_obj):
     if not raw:
         return None
     try:
-        return int(raw)
+        val = int(raw)
     except ValueError:
         return None
+    return val if 0 <= val <= 100 else None
 
 
 def _parse_streaming_date(text, default_year=None):
@@ -56,41 +57,38 @@ def _parse_streaming_date(text, default_year=None):
     return None
 
 
-def _fetch_page(session, base_url, offset):
-    """Fetch one page by numeric offset."""
+def _fetch_page(base_url, offset):
+    """Fetch one page by numeric offset using a thread-local session."""
     url = base_url
     if offset:
         url += "?after=" + base64.b64encode(str(offset).encode()).decode()
-    for attempt in range(2):
-        try:
-            res = session.get(url, headers=HEADERS, timeout=12)
-            res.raise_for_status()
-            return res.json().get('grid', {}).get('list', []) or []
-        except Exception:
-            if attempt == 1:
-                return None
-            time.sleep(1.0)
-    return None
+    try:
+        session = get_thread_session(use_curl_cffi=False)
+        res = get_with_retry(url, session=session, headers=HEADERS, timeout=12, retries=2, backoff=1.0)
+        res.raise_for_status()
+        return res.json().get('grid', {}).get('list', []) or []
+    except Exception:
+        return None
 
 
 def discover_at_home(days=90, min_audience=70, sort_by='audience', media_type='movie'):
     try:
         is_tv = str(media_type).lower() in ('tv', 'tvseries', 'series')
         base_url = TV_BASE_URL if is_tv else MOVIE_BASE_URL
-        
+
         cutoff = datetime.now() - timedelta(days=days)
         results = []
         seen_urls = set()
         pages = 0
         failed_pages = 0
+        consecutive_dateless_pages = 0
         offset = 0
         done = False
 
-        session = requests.Session()
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             while offset < MAX_OFFSET and not done:
                 batch = [offset + i * PAGE_SIZE for i in range(WORKERS)]
-                page_lists = list(pool.map(lambda o: _fetch_page(session, base_url, o), batch))
+                page_lists = list(pool.map(lambda o: _fetch_page(base_url, o), batch))
 
                 if all(p is None for p in page_lists):
                     if pages == 0:
@@ -146,8 +144,14 @@ def discover_at_home(days=90, min_audience=70, sort_by='audience', media_type='m
                             'emsId': item.get('emsId'),
                         })
 
-                    if oldest_on_page is not None and oldest_on_page < cutoff:
-                        done = True
+                    if oldest_on_page is None:
+                        consecutive_dateless_pages += 1
+                        if consecutive_dateless_pages >= 2:
+                            done = True
+                    else:
+                        consecutive_dateless_pages = 0
+                        if oldest_on_page < cutoff:
+                            done = True
 
                 offset += WORKERS * PAGE_SIZE
                 if not done:

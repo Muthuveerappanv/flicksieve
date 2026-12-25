@@ -1,0 +1,203 @@
+@layer components {
+  /* --- DECIDER WHEEL --- */
+  .decider-container {
+    max-width: 740px;
+    margin: 0 auto;
+    text-align: center;
+    padding: 0.5rem 0 1.5rem;
+  }
+
+  .decider-heading {
+    font-family: var(--font-editorial);
+    font-size: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.022em;
+    margin-bottom: 0.35rem;
+  }
+
+  .decider-intro {
+    color: var(--text-secondary);
+    margin: 0 auto 1.25rem;
+    font-size: 0.88rem;
+    line-height: 1.5;
+    max-width: 56ch;
+  }
+
+  /* Pool Switcher (Sieved Pool vs My Watchlist / Custom Filter Chips) */
+  .wheel-pool-toggle {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding: 0.25rem;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    margin-bottom: 1.5rem;
+  }
+
+  .wheel-pool-btn,
+  .wheel-pool-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.4rem 0.85rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background-color: transparent;
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out);
+  }
+
+  .wheel-pool-btn:active:not(:disabled),
+  .wheel-pool-option:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .wheel-pool-btn:hover:not(.active),
+    .wheel-pool-option:hover:not(.active) {
+      color: var(--text-primary);
+      background-color: rgba(255, 255, 255, 0.04);
+    }
+  }
+
+  .wheel-pool-btn.active,
+  .wheel-pool-option.active {
+    background-color: var(--accent-fill);
+    color: var(--accent-ink);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .wheel-section {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5rem;
+    position: relative;
+  }
+
+  .wheel-stage {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .wheel-outer {
+    width: 320px;
+    height: 320px;
+    border-radius: 50%;
+    border: 6px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .wheel-pointer {
+    position: absolute;
+    top: -12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    border-left: 12px solid transparent;
+    border-right: 12px solid transparent;
+    border-top: 22px solid var(--rating-gold);
+    z-index: 10;
+    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.55));
+  }
+
+  .wheel-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .wheel-pool-caption {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .spin-animation {
+    animation: spin 0.9s linear infinite;
+  }
+
+  /* Selected Film Verdict Card */
+  .decider-result-card {
+    width: 100%;
+    max-width: 500px;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-lg);
+    padding: 1.25rem 1.35rem;
+    text-align: left;
+    box-shadow: var(--shadow-lg);
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    transition:
+      transform var(--duration-modal-enter) var(--ease-drawer),
+      opacity var(--duration-modal-enter) var(--ease-out);
+
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.96) translateY(8px);
+    }
+  }
+
+  .result-badge {
+    background-color: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-text);
+    padding: 0.2rem 0.65rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.72rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .result-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.85rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .result-title {
+    font-family: var(--font-editorial);
+    font-size: 1.35rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+
+  .result-meta {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    margin-top: 0.2rem;
+    display: block;
+  }
+
+  .result-actions {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 1.1rem;
+    flex-wrap: wrap;
+  }
+}

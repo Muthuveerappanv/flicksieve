@@ -1,40 +1,23 @@
 import sys
 import json
 import re
-import unicodedata
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-try:
-    from curl_cffi import requests as creq
-    HAS_CURL_CFFI = True
-except ImportError:
-    creq = None
-    HAS_CURL_CFFI = False
-
-import requests
 from bs4 import BeautifulSoup
 
-DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    'Accept-Language': 'en-US,en;q=0.9',
-}
+from _http import (
+    DEFAULT_HEADERS,
+    create_session as _http_create_session,
+    get_thread_session,
+    get_with_retry,
+    normalize_title as _normalize_title,
+    parse_year as _parse_year,
+)
 
 
 def _create_session():
-    if HAS_CURL_CFFI:
-        return creq.Session(impersonate="chrome")
-    return requests.Session()
-
-
-def _normalize_title(title):
-    """Normalize title for matching across diacritics, punctuation, and '&'/'and'."""
-    if not title:
-        return ''
-    decomposed = unicodedata.normalize('NFKD', title)
-    ascii_text = ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
-    ascii_text = ascii_text.lower().replace('&', ' and ')
-    return re.sub(r'[^a-z0-9]+', ' ', ascii_text).strip()
+    return _http_create_session()
 
 
 def _parse_int_score(raw):
@@ -43,7 +26,8 @@ def _parse_int_score(raw):
     text = str(raw).strip().rstrip('%').strip()
     if not text or not text.isdigit():
         return None
-    return int(text)
+    val = int(text)
+    return val if 0 <= val <= 100 else None
 
 
 def _extract_score(score_obj):
@@ -58,13 +42,6 @@ def _extract_score(score_obj):
         if val is not None:
             return val
     return None
-
-
-def _parse_year(raw):
-    if not raw:
-        return None
-    m = re.search(r'\d{4}', str(raw))
-    return int(m.group(0)) if m else None
 
 
 def _score_search_row(row, query, target_year=None, is_tv=False):
@@ -162,7 +139,7 @@ def fetch_rottentomatoes_score(query, year=None, is_tv=False):
     try:
         # 1. Search Rotten Tomatoes
         url = f"https://www.rottentomatoes.com/search?search={urllib.parse.quote(query)}"
-        res = session.get(url, headers=DEFAULT_HEADERS, timeout=10)
+        res = get_with_retry(url, session=session, headers=DEFAULT_HEADERS, timeout=10, retries=2)
         if res.status_code != 200:
             return {"error": f"Failed to search Rotten Tomatoes (status {res.status_code})"}
 
@@ -197,7 +174,7 @@ def fetch_rottentomatoes_score(query, year=None, is_tv=False):
         # 2. Fetch detail page for both Tomatometer and Popcornmeter (audience) scores
         if href:
             try:
-                detail_res = session.get(href, headers=DEFAULT_HEADERS, timeout=8)
+                detail_res = get_with_retry(href, session=session, headers=DEFAULT_HEADERS, timeout=8, retries=2)
                 if detail_res.status_code == 200:
                     detail_critic, detail_audience, detail_soup = parse_scorecard_from_html(detail_res.text)
                     if detail_critic is not None:
@@ -233,7 +210,14 @@ def fetch_rottentomatoes_score(query, year=None, is_tv=False):
                                     s_url = s['href']
                                     if s_url.startswith('/'):
                                         s_url = "https://www.rottentomatoes.com" + s_url
-                                    r = session.get(s_url, headers=DEFAULT_HEADERS, timeout=6)
+                                    thread_session = get_thread_session()
+                                    r = get_with_retry(
+                                        s_url,
+                                        session=thread_session,
+                                        headers=DEFAULT_HEADERS,
+                                        timeout=6,
+                                        retries=2,
+                                    )
                                     if r.status_code == 200:
                                         s_crit, s_aud, _ = parse_scorecard_from_html(r.text)
                                         if s_aud is not None:
